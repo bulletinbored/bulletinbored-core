@@ -74,17 +74,27 @@ function handle_admin_user_edit(string $method, array $params = []): \Bulletin\R
         $newEmail = trim($_POST['email'] ?? '');
         $newRole = $_POST['role'] ?? 'user';
         $newStatus = $_POST['status'] ?? 'active';
+        $newPassword = $_POST['password'] ?? '';
         if ($newUsername !== '' && !empty(validate_username_length($newUsername))) {
             $_SESSION['admin_user_error'] = 'Username is too long (maximum ' . BB_USERNAME_MAX_LENGTH . ' characters)';
             return redirect(url('admin_user_edit', ['id' => $editUserId]));
         }
+        $passwordChanged = $newPassword !== '';
+        if ($passwordChanged) {
+            $pwErrors = validate_password_strength($newPassword);
+            if (!empty($pwErrors)) {
+                $_SESSION['admin_user_error'] = t($pwErrors[0]);
+                return redirect(url('admin_user_edit', ['id' => $editUserId]));
+            }
+        }
         if ($newUsername !== '') {
-            // A change of role or status must invalidate every session already
-            // open for that account: the session caches user_role/user_status,
+            // A change of role, status or password must invalidate every session
+            // already open for that account: the session caches user_role/user_status,
             // so without a bump a demoted admin would keep admin UI access
             // until logout. Bumping session_version forces re-authentication.
             $privilegesChanged = $newRole !== ($editUser['role'] ?? '')
                 || $newStatus !== ($editUser['status'] ?? '');
+            $invalidateSessions = $privilegesChanged || $passwordChanged;
 
             // The bump is a bound value instead of conditionally concatenated
             // SQL: one statement to review, and the policy test can see that
@@ -92,16 +102,38 @@ function handle_admin_user_edit(string $method, array $params = []): \Bulletin\R
             $pdo->prepare("
                 UPDATE users
                 SET username = ?, email = ?, role = ?, status = ?,
+                    password = COALESCE(?, password),
                     session_version = COALESCE(session_version, 0) + ?
                 WHERE id = ?
-            ")->execute([$newUsername, $newEmail, $newRole, $newStatus, $privilegesChanged ? 1 : 0, $editUserId]);
+            ")->execute([
+                $newUsername,
+                $newEmail,
+                $newRole,
+                $newStatus,
+                $passwordChanged ? password_hash($newPassword, PASSWORD_DEFAULT) : null,
+                $invalidateSessions ? 1 : 0,
+                $editUserId,
+            ]);
             log_admin_action('user_update', [
                 'target_id' => $editUserId,
                 'username' => $newUsername,
                 'role' => $newRole,
                 'status' => $newStatus,
-                'sessions_invalidated' => $privilegesChanged,
+                'password_changed' => $passwordChanged,
+                'sessions_invalidated' => $invalidateSessions,
             ]);
+            if ($passwordChanged && !$privilegesChanged && $editUserId === (int)($_SESSION['user_id'] ?? 0)) {
+                // Keep the current device signed in after changing our own password,
+                // unless role or status changed too: the session caches those and
+                // must be revalidated through a fresh login.
+                $versionStmt = $pdo->prepare("SELECT session_version FROM users WHERE id = ?");
+                $versionStmt->execute([$editUserId]);
+                $_SESSION['session_version'] = (int)$versionStmt->fetchColumn();
+            }
+            if ($editUserId === (int)($_SESSION['user_id'] ?? 0)) {
+                $_SESSION['username'] = $newUsername;
+            }
+            $_SESSION['admin_user_success'] = t('user_updated');
         }
         return redirect(url('admin_user_edit', ['id' => $editUserId]));
     }

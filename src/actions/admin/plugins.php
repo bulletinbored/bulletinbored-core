@@ -19,39 +19,45 @@ function handle_admin_plugins(string $method): \Bulletin\Response|bool
                 file_put_contents(__DIR__ . '/../../../config.json', json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
                 $adminPluginSuccess = t('settings_saved');
             } elseif (isset($_POST['install_plugin']) && !empty($_FILES['plugin_zip']['tmp_name'])) {
-                $tmpPath = $_FILES['plugin_zip']['tmp_name'];
-                $result = $pluginManager->installFromZip($tmpPath);
-                log_security_event('plugin_install', ['plugin' => $_POST['plugin_name'] ?? 'unknown', 'success' => (int)$result['success'], 'message' => $result['message']]);
-                if ($result['success']) {
-                    $adminPluginSuccess = $result['message'];
+                if (!empty($config['allow_catalog_only'])) {
+                    $adminPluginError = 'Catalog-only mode: direct ZIP installation is disabled. Install plugins from the official catalog.';
+                    log_security_event('plugin_install', ['plugin' => $_POST['plugin_name'] ?? 'unknown', 'success' => 0, 'message' => $adminPluginError]);
                 } else {
-                    $adminPluginError = $result['message'];
+                    $tmpPath = $_FILES['plugin_zip']['tmp_name'];
+                    $result = $pluginManager->installFromZip($tmpPath);
+                    log_security_event('plugin_install', ['plugin' => $_POST['plugin_name'] ?? 'unknown', 'success' => (int)$result['success'], 'message' => $result['message']]);
+                    if ($result['success']) {
+                        $adminPluginSuccess = $result['message'];
+                    } else {
+                        $adminPluginError = $result['message'];
+                    }
                 }
             } elseif (isset($_POST['install_from_catalog'])) {
                 $repo = $_POST['repo'] ?? '';
                 $tag = $_POST['tag'] ?? null;
                 $name = strtolower($_POST['plugin_name'] ?? '');
+                $catalogAllowed = true;
                 if (!empty($config['allow_catalog_only'])) {
                     $catalog = isset($updateManager) ? $updateManager->getCatalog() : (json_decode((string)@file_get_contents(__DIR__ . '/../../../data/catalog.json'), true) ?: []);
                     $catalogItem = array_values(array_filter($catalog, fn($i) => strtolower($i['name'] ?? '') === $name && strtolower($i['type'] ?? '') === 'plugin'));
                     if (empty($catalogItem)) {
                         $adminPluginError = 'Catalog-only mode: this entry is not present in the catalog.';
-                        goto skip_catalog_install;
-                    }
-                    if (($catalogItem[0]['author_type'] ?? '') === 'third_party') {
+                        $catalogAllowed = false;
+                    } elseif (($catalogItem[0]['official'] ?? false) !== true || ($catalogItem[0]['author_type'] ?? '') === 'third_party') {
                         $adminPluginError = 'Catalog-only mode: third-party plugins cannot be installed. Only bulletinbored team plugins are allowed.';
-                        goto skip_catalog_install;
+                        $catalogAllowed = false;
                     }
                 }
-                skip_catalog_install:
-                if ($repo === '' || $name === '') {
-                    $adminPluginError = 'Invalid catalog item';
-                } else {
-                    $result = $pluginManager->installFromRepo($repo, $tag, $name);
-                    if ($result['success']) {
-                        $adminPluginSuccess = 'Installed from catalog';
+                if ($catalogAllowed) {
+                    if ($repo === '' || $name === '') {
+                        $adminPluginError = 'Invalid catalog item';
                     } else {
-                        $adminPluginError = $result['message'];
+                        $result = $pluginManager->installFromRepo($repo, $tag, $name);
+                        if ($result['success']) {
+                            $adminPluginSuccess = 'Installed from catalog';
+                        } else {
+                            $adminPluginError = $result['message'];
+                        }
                     }
                 }
             } elseif (isset($_POST['delete_plugin'])) {

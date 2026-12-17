@@ -10,6 +10,22 @@
         </div>
     </div>
 
+    <?php if (!empty($_SESSION['admin_user_success'])): ?>
+        <div class="alert alert-success alert-dismissible fade show" role="alert">
+            <i class="fas fa-check-circle me-1"></i> <?= escape($_SESSION['admin_user_success']) ?>
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+        <?php unset($_SESSION['admin_user_success']); ?>
+    <?php endif; ?>
+
+    <?php if (!empty($_SESSION['admin_user_error'])): ?>
+        <div class="alert alert-danger alert-dismissible fade show" role="alert">
+            <?= escape($_SESSION['admin_user_error']) ?>
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+        <?php unset($_SESSION['admin_user_error']); ?>
+    <?php endif; ?>
+
     <div class="card shadow mb-4">
         <div class="card-body">
             <form method="POST">
@@ -22,6 +38,12 @@
                 <div class="mb-3">
                     <label class="form-label"><?= t('email') ?></label>
                     <input type="email" name="email" class="form-control" value="<?= escape($editUser['email'] ?? '') ?>">
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" for="adminNewPassword"><?= t('new_password') ?></label>
+                    <input type="password" name="password" id="adminNewPassword" class="form-control" autocomplete="new-password" minlength="10">
+                    <div class="form-text"><?= t('admin_password_hint') ?></div>
+                    <div class="form-text"><?= t('password_requirements') ?></div>
                 </div>
                 <div class="row">
                     <div class="col-md-6 mb-3">

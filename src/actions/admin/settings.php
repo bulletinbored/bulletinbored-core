@@ -1,6 +1,6 @@
 <?php
 
-function handle_admin_settings_post(): ?string
+function handle_admin_settings_post(): \Bulletin\Response|string|null
 {
     global $config;
 
@@ -116,7 +116,7 @@ function handle_admin_smtp_get(): \Bulletin\Response|bool
     return true;
 }
 
-function handle_admin_smtp_post(): ?string
+function handle_admin_smtp_post(): \Bulletin\Response|string|null
 {
     global $config;
 

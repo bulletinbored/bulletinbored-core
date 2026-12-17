@@ -49,7 +49,7 @@ $users = $pdo->query("SELECT * FROM users ORDER BY id ASC")->fetchAll();
                 </div>
                 <div class="col-md-2">
                     <label class="form-label small fw-bold"><?= t('password') ?></label>
-                    <input type="password" name="password" class="form-control" required>
+                    <input type="password" name="password" class="form-control" autocomplete="new-password" required>
                 </div>
                 <div class="col-md-2">
                     <label class="form-label small fw-bold"><?= t('role') ?></label>

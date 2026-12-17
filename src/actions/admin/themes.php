@@ -13,38 +13,43 @@ function handle_admin_themes(string $method): \Bulletin\Response|bool
             $adminThemeError = 'You are performing too many theme operations. Please try again later.';
         } else {
             if (isset($_POST['install_theme']) && !empty($_FILES['theme_zip']['tmp_name'])) {
-                $tmpPath = $_FILES['theme_zip']['tmp_name'];
-                $result = $themeManager->installFromZip($tmpPath);
-                if ($result['success']) {
-                    $adminThemeSuccess = $result['message'];
+                if (!empty($config['allow_catalog_only'])) {
+                    $adminThemeError = 'Catalog-only mode: direct ZIP installation is disabled. Install themes from the official catalog.';
                 } else {
-                    $adminThemeError = $result['message'];
+                    $tmpPath = $_FILES['theme_zip']['tmp_name'];
+                    $result = $themeManager->installFromZip($tmpPath);
+                    if ($result['success']) {
+                        $adminThemeSuccess = $result['message'];
+                    } else {
+                        $adminThemeError = $result['message'];
+                    }
                 }
             } elseif (isset($_POST['install_from_catalog'])) {
                 $repo = $_POST['repo'] ?? '';
                 $tag = $_POST['tag'] ?? null;
                 $name = strtolower($_POST['theme_name'] ?? '');
+                $catalogAllowed = true;
                 if (!empty($config['allow_catalog_only'])) {
                     $catalog = isset($updateManager) ? $updateManager->getCatalog() : (json_decode((string)@file_get_contents(__DIR__ . '/../../../data/catalog.json'), true) ?: []);
                     $catalogItem = array_values(array_filter($catalog, fn($i) => strtolower($i['name'] ?? '') === $name && strtolower($i['type'] ?? '') === 'theme'));
                     if (empty($catalogItem)) {
                         $adminThemeError = 'Catalog-only mode: this entry is not present in the catalog.';
-                        goto skip_catalog_install_theme;
-                    }
-                    if (($catalogItem[0]['author_type'] ?? '') === 'third_party') {
+                        $catalogAllowed = false;
+                    } elseif (($catalogItem[0]['official'] ?? false) !== true || ($catalogItem[0]['author_type'] ?? '') === 'third_party') {
                         $adminThemeError = 'Catalog-only mode: third-party themes cannot be installed. Only bulletinbored team themes are allowed.';
-                        goto skip_catalog_install_theme;
+                        $catalogAllowed = false;
                     }
                 }
-                skip_catalog_install_theme:
-                if ($repo === '' || $name === '') {
-                    $adminThemeError = 'Invalid catalog item';
-                } else {
-                    $result = $themeManager->installFromRepo($repo, $tag, $name);
-                    if ($result['success']) {
-                        $adminThemeSuccess = 'Installed from catalog';
+                if ($catalogAllowed) {
+                    if ($repo === '' || $name === '') {
+                        $adminThemeError = 'Invalid catalog item';
                     } else {
-                        $adminThemeError = $result['message'];
+                        $result = $themeManager->installFromRepo($repo, $tag, $name);
+                        if ($result['success']) {
+                            $adminThemeSuccess = 'Installed from catalog';
+                        } else {
+                            $adminThemeError = $result['message'];
+                        }
                     }
                 }
             } elseif (isset($_POST['activate_theme'])) {

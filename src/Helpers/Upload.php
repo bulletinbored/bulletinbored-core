@@ -70,7 +70,7 @@ function validate_uploaded_file(string $tmpPath, string $origName, array $allowe
 }
 
 function get_uploaded_images(): array {
-    $uploadDir = __DIR__ . '/../uploads';
+    $uploadDir = __DIR__ . '/../../uploads';
     if (!is_dir($uploadDir)) {
         return [];
     }

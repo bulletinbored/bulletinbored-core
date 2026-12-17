@@ -16,12 +16,13 @@
                 <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
                 <div class="mb-3">
                     <label class="form-label"><?= t('username') ?></label>
-                    <input type="text" name="username" class="form-control" autofocus required>
+                    <input type="text" name="username" class="form-control" autocomplete="username" autofocus required>
                 </div>
                 <div class="mb-3">
                     <label class="form-label"><?= t('password') ?></label>
-                    <input type="password" name="password" class="form-control" required>
+                    <input type="password" name="password" class="form-control" autocomplete="current-password" required>
                 </div>
+                <?php if (!empty($GLOBALS['pluginManager']) && method_exists($GLOBALS['pluginManager'], 'runHook')) { $GLOBALS['pluginManager']->runHook('login_form_before_submit'); } ?>
                 <button type="submit" class="btn btn-brand w-100"><?= t('login') ?></button>
             </form>
 

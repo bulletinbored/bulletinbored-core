@@ -17,6 +17,15 @@
             <i class="fas fa-check-circle me-1"></i> <?= t('settings_saved') ?>
             <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
         </div>
+        <?php unset($_SESSION['settings_saved']); ?>
+    <?php endif; ?>
+
+    <?php if (!empty($_SESSION['settings_error'])): ?>
+        <div class="alert alert-danger alert-dismissible fade show" role="alert">
+            <i class="fas fa-exclamation-circle me-1"></i> <?= escape($_SESSION['settings_error']) ?>
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+        <?php unset($_SESSION['settings_error']); ?>
     <?php endif; ?>
 
     <form method="POST" id="settingsForm">
@@ -227,6 +236,7 @@
 var BASE_URL = '<?= base_url() ?>';
 var SELECT_IMAGE_TEXT = '<?= t('select_image') ?>';
 </script>
-<script src="<?= htmlspecialchars(base_url() . '/assets/js/admin-media-library.js', ENT_QUOTES, 'UTF-8') ?>" nonce="<?= htmlspecialchars(csp_nonce(), ENT_QUOTES, 'UTF-8') ?>"></script>
+<?php $mediaLibraryJs = __DIR__ . '/../assets/js/admin-media-library.js'; ?>
+<script src="<?= htmlspecialchars(base_url() . '/assets/js/admin-media-library.js?v=' . (@filemtime($mediaLibraryJs) ?: '1'), ENT_QUOTES, 'UTF-8') ?>" nonce="<?= htmlspecialchars(csp_nonce(), ENT_QUOTES, 'UTF-8') ?>"></script>
 
 <?php include __DIR__.'/admin_footer.php'; ?>

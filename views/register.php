@@ -23,6 +23,7 @@
                     <input type="password" name="password" class="form-control" required minlength="10" pattern="(?=.*[0-9])(?=.*[a-z])(?=.*[A-Z]).{10,}" title="<?= t('password_pattern_title') ?>">
                     <div class="form-text"><?= t('password_requirements') ?></div>
                 </div>
+                <?php if (!empty($GLOBALS['pluginManager']) && method_exists($GLOBALS['pluginManager'], 'runHook')) { $GLOBALS['pluginManager']->runHook('register_form_before_submit'); } ?>
                 <button type="submit" class="btn btn-brand w-100"><?= t('register') ?></button>
             </form>
 

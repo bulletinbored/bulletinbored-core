@@ -49,7 +49,8 @@
     function uploadFile(file, target) {
         var formData = new FormData();
         formData.append('site_image', file);
-        formData.append('csrf_token', document.querySelector('input[name="csrf_token"]').value);
+        var csrfInput = document.querySelector('#settingsForm input[name="csrf_token"]') || document.querySelector('input[name="csrf_token"]');
+        formData.append('csrf_token', csrfInput ? csrfInput.value : '');
 
         fetch(BASE_URL + '/admin/upload-site-image', {
             method: 'POST',
@@ -65,8 +66,9 @@
         .then(function(data) {
             if (data.ok) {
                 if (data.csrf_token) {
-                    var csrfInput = document.querySelector('input[name="csrf_token"]');
-                    if (csrfInput) csrfInput.value = data.csrf_token;
+                    document.querySelectorAll('input[name="csrf_token"]').forEach(function(input) {
+                        input.value = data.csrf_token;
+                    });
                 }
                 if (target === 'logo') {
                     setLogo(data.url);

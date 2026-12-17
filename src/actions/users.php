@@ -53,6 +53,16 @@ function handle_login(string $method): \Bulletin\Response|bool
         $username = $_POST['username'] ?? '';
         $password = $_POST['password'] ?? '';
 
+        if (isset($pluginManager)) {
+            $pluginBlock = $pluginManager->applyHook('auth_pre_login', $username, $password);
+            if (is_string($pluginBlock) && $pluginBlock !== '') {
+                $error = $pluginBlock;
+                log_security_event('login_blocked_by_plugin', ['username' => $username]);
+                include __DIR__ . '/../../views/login.php';
+                return true;
+            }
+        }
+
         $stmt = $pdo->prepare("SELECT * FROM users WHERE username = ?");
         $stmt->execute([$username]);
         $user = $stmt->fetch();
@@ -171,6 +181,16 @@ function handle_register(string $method): \Bulletin\Response|bool
         }
 
         $email = validate_input($_POST['email'] ?? '');
+
+        if (isset($pluginManager)) {
+            $pluginBlock = $pluginManager->applyHook('auth_pre_register', $username, $email);
+            if (is_string($pluginBlock) && $pluginBlock !== '') {
+                $error = $pluginBlock;
+                log_security_event('register_blocked_by_plugin', ['username' => $username]);
+                include __DIR__ . '/../../views/register.php';
+                return true;
+            }
+        }
 
         $pdo->prepare("INSERT INTO users (username, password, email, role, email_verified) VALUES (?, ?, ?, 'user', 0)")
             ->execute([$username, password_hash($password, PASSWORD_DEFAULT), $email]);
