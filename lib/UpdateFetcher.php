@@ -85,7 +85,7 @@ class UpdateFetcher
             }
         }
 
-        if ($version === null && !$repoUrl && !empty($this->updateServer)
+        if ($version === null && $type === 'core' && !$repoUrl && !empty($this->updateServer)
             && preg_match('#github\.com/([^/]+)/([^/]+)#i', $this->updateServer, $m)) {
             $repoUrl = 'https://github.com/' . $m[1] . '/' . $m[2];
         }
