@@ -27,8 +27,8 @@
         codes.forEach(function(code) {
             var info = REMOTE_LANGS[code];
             var isInstalled = INSTALLED.indexOf(code) !== -1;
-            var localSha = LOCAL_META[code] && LOCAL_META[code].sha ? LOCAL_META[code].sha : null;
-            var changed = localSha !== null && localSha !== info.sha;
+            var localSha = LOCAL_SHA[code] || (LOCAL_META[code] && LOCAL_META[code].sha ? LOCAL_META[code].sha : null);
+            var changed = localSha === null || localSha !== info.sha;
             var fullUrl = MIRROR_BASE.replace(/\/+$/, '') + '/' + String(info.url).replace(/^\/+/, '');
 
             var actionCell;

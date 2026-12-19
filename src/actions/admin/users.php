@@ -225,10 +225,10 @@ function handle_admin_create_user_post(): \Bulletin\Response|bool
         $verifyLink = bb_canonical_absolute_url('verify_email', ['token' => $token]);
         if ($verifyLink !== null) {
             $subject = t('verify_email_subject');
-            $body = '<p>Hello '.escape($username).',</p>
-                    <p>Your account has been created. Please click the button below to confirm your email address:</p>
+            $body = '<p>'.t('email_greeting', ['username' => escape($username)]).'</p>
+                    <p>'.escape(t('admin_create_verify_email_intro')).'</p>
                     <p style="text-align:center;"><a class="btn" href="'.$verifyLink.'">'.escape(t('verify_email_button')).'</a></p>
-                    <p>Or copy this link: <br><code>'.$verifyLink.'</code></p>
+                    <p>'.escape(t('verify_email_copy')).' <br><code>'.$verifyLink.'</code></p>
                     <p>'.escape(t('verify_email_expiry')).'</p>';
             queue_email($email, $subject, $body);
         } else {

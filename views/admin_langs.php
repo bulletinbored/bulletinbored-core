@@ -136,6 +136,7 @@
 var REMOTE_LANGS = <?= json_encode($remoteLangs ?? new stdClass()) ?>;
 var INSTALLED = <?= json_encode(array_values($langOptions)) ?>;
 var LOCAL_META = <?= json_encode($langMeta ?? new stdClass()) ?>;
+var LOCAL_SHA = <?= json_encode($langLocalSha ?? new stdClass()) ?>;
 var MIRROR_BASE = '<?= escape($langMirrorBase) ?>';
 var CSRF_TOKEN = '<?= generate_csrf_token() ?>';
 var NO_LANGUAGES_TEXT = <?= json_encode(t('no_languages_found')) ?>;

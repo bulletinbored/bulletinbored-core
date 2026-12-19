@@ -338,7 +338,7 @@ function handle_register(string $method): \Bulletin\Response|bool
                 $verifyLink = '';
             }
             $subject = t('verify_email_subject');
-            $body = '<p>Hello '.escape($username).',</p>
+            $body = '<p>'.t('email_greeting', ['username' => escape($username)]).'</p>
                     <p>'.escape(t('verify_email_intro')).'</p>
                     <p style="text-align:center;"><a class="btn" href="'.$verifyLink.'">'.escape(t('verify_email_button')).'</a></p>
                     <p>'.escape(t('verify_email_copy')).' <br><code>'.$verifyLink.'</code></p>
@@ -791,7 +791,7 @@ function handle_forgot_password(string $method): \Bulletin\Response|bool
             $resetLink = bb_canonical_absolute_url('reset_password', ['token' => $token]);
             if ($resetLink !== null) {
                 $subject = t('password_reset_subject');
-                $body = '<p>Hello '.escape($user['username']).',</p>
+                $body = '<p>'.t('email_greeting', ['username' => escape($user['username'])]).'</p>
                         <p>'.escape(t('password_reset_intro')).'</p>
                         <p style="text-align:center;"><a class="btn" href="'.$resetLink.'">'.escape(t('reset_password')).'</a></p>
                         <p>'.escape(t('verify_email_copy')).' <br><code>'.$resetLink.'</code></p>
@@ -879,7 +879,7 @@ function handle_reset_password(string $method): \Bulletin\Response|bool
         $user = $userStmt->fetch();
         if ($user && !empty($user['email'])) {
             $subject = t('password_reset_done_subject');
-            $body = '<p>Hello '.escape($user['username']).',</p>
+            $body = '<p>'.t('email_greeting', ['username' => escape($user['username'])]).'</p>
                     <p>'.escape(t('password_reset_done_body')).'</p>
                     <p>'.escape(t('password_reset_done_warning')).'</p>';
             queue_email($user['email'], $subject, $body);

@@ -163,9 +163,8 @@ function handle_admin_smtp_post(): \Bulletin\Response|string|null
         if (empty($testEmail) || !filter_var($testEmail, FILTER_VALIDATE_EMAIL)) {
             $_SESSION['smtp_test_error'] = t('invalid_email_address');
         } else {
-            $subject = 'Test email from ' . ($config['site_name'] ?? 'bulletinbored');
-            $body = '<p>This is a test email sent from your forum\'s SMTP configuration page.</p>'
-                  . '<p>If you received this, your SMTP settings are correct.</p>';
+            $subject = t('smtp_test_email_subject', ['site' => $config['site_name'] ?? 'bulletinbored']);
+            $body = t('smtp_test_email_body');
             $sent = send_email($testEmail, $subject, $body);
             if ($sent) {
                 $_SESSION['smtp_test_success'] = $testEmail;

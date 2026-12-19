@@ -205,9 +205,16 @@ function handle_admin_langs(string $method)
 
     $langFiles = glob(__DIR__ . '/../../../lang/*.json');
     $langOptions = [];
+    $langLocalSha = [];
     foreach ($langFiles as $file) {
         $code = basename($file, '.json');
         $langOptions[] = $code;
+        $raw = @file_get_contents($file);
+        if ($raw !== false) {
+            // GitHub's blob sha is sha1("blob <size>\0<content>"): comparing it
+            // catches updates even when lang-meta.json has no stored sha.
+            $langLocalSha[$code] = sha1('blob ' . strlen($raw) . "\0" . $raw);
+        }
     }
     include __DIR__ . '/../../../views/admin_langs.php';
     return true;
