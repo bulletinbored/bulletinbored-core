@@ -177,8 +177,10 @@ if ($coverage) {
  */
 /**
  * Approximate executable line count for a source file that was never loaded
- * during the test run. Without this, unloaded files disappear from the
- * coverage denominator and hide entire untested subsystems.
+ * during the test run. Xdebug counts lines containing executable statements;
+ * counting distinct lines carrying a statement terminator approximates that
+ * closely (calibrated against the loaded files) while still exposing wholly
+ * untested subsystems in the coverage denominator.
  */
 function coverage_static_executable_lines(string $file): int
 {
@@ -190,19 +192,17 @@ function coverage_static_executable_lines(string $file): int
     if (!is_array($tokens)) {
         return max(1, substr_count($source, "\n") + 1);
     }
+    $line = 1;
     $lines = [];
     foreach ($tokens as $token) {
-        if (!is_array($token)) {
+        if (is_array($token)) {
+            $text = $token[1];
+            $line = (int)$token[2] + substr_count($text, "\n");
             continue;
         }
-        [$id, $text, $line] = $token;
-        if (in_array($id, [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT, T_OPEN_TAG, T_CLOSE_TAG, T_INLINE_HTML], true)) {
-            continue;
+        if ($token === ';') {
+            $lines[$line] = true;
         }
-        if (trim($text) === '') {
-            continue;
-        }
-        $lines[$line] = true;
     }
     return count($lines);
 }

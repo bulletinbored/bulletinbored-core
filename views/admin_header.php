@@ -70,6 +70,7 @@ if (!function_exists('admin_pending_threads_count')) {
     }
 }
 
+if (!function_exists('render_admin_header')) {
 function render_admin_header($title = 'Admin Panel') {
     global $config, $lang;
     $siteName = $config['site_name'] ?? 'bulletinbored';
@@ -300,3 +301,4 @@ function render_admin_header($title = 'Admin Panel') {
                     <?php
                     }
                     ?>
+<?php } ?>

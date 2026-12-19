@@ -60,7 +60,7 @@ class UpdateFetcher
 
     public function fetchRemoteVersion(string $type, ?string $name = null, ?string $repoUrl = null): ?string
     {
-        $cached = $this->getCachedVersion($type, $name);
+        $cached = $this->getCachedVersion($type, $name, $repoUrl);
         if ($cached !== null) {
             return $cached;
         }
@@ -77,8 +77,20 @@ class UpdateFetcher
                     } else {
                         $section = $data[$type . 's'] ?? $data[$type] ?? [];
                         $key = is_string($name) ? strtolower($name) : null;
-                        if ($key !== null && isset($section[$key]['version'])) {
-                            $version = $section[$key]['version'];
+                        $entry = $key !== null ? ($section[$key] ?? null) : null;
+                        if (is_array($entry) && isset($entry['version'])) {
+                            $mirrorRepo = trim((string)($entry['repo'] ?? ''));
+                            // Never apply a mirror entry belonging to a different
+                            // repository (e.g. a custom theme with the same name
+                            // as an official catalog item).
+                            if ($mirrorRepo === '' || $repoUrl === null || $repoUrl === ''
+                                || $this->normalizeRepoUrl($mirrorRepo) === $this->normalizeRepoUrl($repoUrl)) {
+                                $version = $entry['version'];
+                            }
+                        } elseif (is_string($entry) && $entry !== '') {
+                            // Legacy string-only mirror entry (core/plugins only
+                            // when no repository conflict is known).
+                            $version = $entry;
                         }
                     }
                 }
@@ -101,10 +113,40 @@ class UpdateFetcher
         }
 
         if ($version !== null) {
-            $this->setCachedVersion($type, $name, $version);
+            $this->setCachedVersion($type, $name, $version, $repoUrl);
         }
 
         return $version;
+    }
+
+    private function normalizeRepoUrl(?string $url): string
+    {
+        $url = strtolower(trim((string)$url));
+        $url = preg_replace('#^https?://(?:www\.)?#', '', $url) ?? $url;
+        $url = rtrim($url, '/');
+        if (str_ends_with($url, '.git')) {
+            $url = substr($url, 0, -4);
+        }
+        return $url;
+    }
+
+    /**
+     * Remove cached remote versions for an extension (all repository variants).
+     */
+    public function forgetCachedVersion(string $type, ?string $name = null): void
+    {
+        $cache = $this->loadCache();
+        $base = $type . ':' . strtolower($name ?? 'core');
+        $changed = false;
+        foreach (array_keys($cache) as $key) {
+            if ($key === $base || str_starts_with($key, $base . ':')) {
+                unset($cache[$key]);
+                $changed = true;
+            }
+        }
+        if ($changed) {
+            $this->saveCache($cache);
+        }
     }
 
     private function loadCache(): array

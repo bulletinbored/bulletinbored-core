@@ -261,23 +261,43 @@ class UpdateManager
         $this->recordCheck('core', 'core', $results['core']['remote']);
 
         $catalog = $catalog ?? [];
-        $catalogMap = [];
-        $catalogVersions = [];
+        // Catalog items are matched by type AND name. Keying only by name let
+        // a plugin and a theme with the same name overwrite each other and
+        // could offer an official catalog update for a local custom theme.
+        $catalogByType = [];
         foreach ($catalog as $item) {
-            $key = strtolower($item['name'] ?? '');
-            $catalogMap[$key] = $item['repo'] ?? null;
-            $catalogVersions[$key] = $item['version'] ?? null;
+            $type = strtolower(trim((string)($item['type'] ?? '')));
+            $key = strtolower(trim((string)($item['name'] ?? '')));
+            if ($type === '' || $key === '') {
+                continue;
+            }
+            $catalogByType[$type][$key] = $item;
         }
+        $installedRegistry = $this->loadInstalledRegistry();
 
         foreach ($pluginManager->getAll() as $key => $plugin) {
-            $repoUrl = $catalogMap[$key] ?? null;
-            $remote = $this->fetcher->fetchRemoteVersion('plugin', $key, $repoUrl);
-            if ($remote === null && !empty($catalogVersions[$key])) {
-                $remote = $catalogVersions[$key];
+            $source = $this->resolveExtensionSource('plugin', (string)$key, $catalogByType['plugin'] ?? [], $installedRegistry['plugins'] ?? []);
+            if (!$source['updatable']) {
+                // Custom/local extension: no verified update source. Never let
+                // a stale cache or mirror entry offer an update for it.
+                $this->fetcher->forgetCachedVersion('plugin', (string)$key);
+                $results['plugins'][$key] = [
+                    'installed' => $plugin['version'] ?? '1.0.0',
+                    'remote' => null,
+                    'update_available' => false,
+                    'update_url' => null,
+                ];
+                $this->recordCheck('plugins', $key, null);
+                continue;
             }
-            $updateAvailable = $this->isUpdateAllowed((string)$plugin['version'], $remote);
+            $repoUrl = $source['repo'];
+            $remote = $this->fetcher->fetchRemoteVersion('plugin', (string)$key, $repoUrl);
+            if ($remote === null && $source['catalog_version'] !== null) {
+                $remote = $source['catalog_version'];
+            }
+            $updateAvailable = $this->isUpdateAllowed((string)($plugin['version'] ?? '1.0.0'), $remote);
             $results['plugins'][$key] = [
-                'installed' => $plugin['version'],
+                'installed' => $plugin['version'] ?? '1.0.0',
                 'remote' => $remote,
                 'update_available' => $updateAvailable,
                 'update_url' => $updateAvailable ? $repoUrl : null,
@@ -286,10 +306,22 @@ class UpdateManager
         }
 
         foreach ($themeManager->getAll() as $key => $theme) {
-            $repoUrl = $catalogMap[$key] ?? null;
-            $remote = $this->fetcher->fetchRemoteVersion('theme', $key, $repoUrl);
-            if ($remote === null && !empty($catalogVersions[$key])) {
-                $remote = $catalogVersions[$key];
+            $source = $this->resolveExtensionSource('theme', (string)$key, $catalogByType['theme'] ?? [], $installedRegistry['themes'] ?? []);
+            if (!$source['updatable']) {
+                $this->fetcher->forgetCachedVersion('theme', (string)$key);
+                $results['themes'][$key] = [
+                    'installed' => $theme['version'] ?? '1.0.0',
+                    'remote' => null,
+                    'update_available' => false,
+                    'update_url' => null,
+                ];
+                $this->recordCheck('themes', $key, null);
+                continue;
+            }
+            $repoUrl = $source['repo'];
+            $remote = $this->fetcher->fetchRemoteVersion('theme', (string)$key, $repoUrl);
+            if ($remote === null && $source['catalog_version'] !== null) {
+                $remote = $source['catalog_version'];
             }
             $updateAvailable = $this->isUpdateAllowed((string)($theme['version'] ?? '1.0.0'), $remote);
             $results['themes'][$key] = [
@@ -302,6 +334,94 @@ class UpdateManager
         }
 
         return $results;
+    }
+
+    /**
+     * Read data/installed.json metadata (repository/source recorded by the
+     * installer or catalog manager). Missing/invalid file yields empty lists.
+     */
+    private function loadInstalledRegistry(): array
+    {
+        $path = rtrim($this->rootDir, '/') . '/data/installed.json';
+        if (!is_file($path)) {
+            return ['plugins' => [], 'themes' => []];
+        }
+        $data = json_decode((string)@file_get_contents($path), true);
+        if (!is_array($data)) {
+            return ['plugins' => [], 'themes' => []];
+        }
+        return [
+            'plugins' => is_array($data['plugins'] ?? null) ? $data['plugins'] : [],
+            'themes' => is_array($data['themes'] ?? null) ? $data['themes'] : [],
+        ];
+    }
+
+    private function normalizeRepoUrl(?string $url): string
+    {
+        $url = strtolower(trim((string)$url));
+        $url = preg_replace('#^https?://(?:www\.)?#', '', $url) ?? $url;
+        $url = rtrim($url, '/');
+        if (str_ends_with($url, '.git')) {
+            $url = substr($url, 0, -4);
+        }
+        return $url;
+    }
+
+    /**
+     * Decide whether an installed extension has a trusted update source.
+     *
+     * Custom themes/plugins based on a bundled extension have unique names and
+     * are not in the catalog or installed registry: they must never be checked
+     * against official catalog/mirror versions. The bundled Freshbored theme
+     * is shipped and updated with the core package, so it is not offered as a
+     * separate update either (this also protects in-place customizations).
+     *
+     * @return array{updatable:bool,repo:?string,catalog_version:?string}
+     */
+    private function resolveExtensionSource(string $type, string $name, array $catalogForType, array $installedRegistry): array
+    {
+        $key = strtolower($name);
+        $none = ['updatable' => false, 'repo' => null, 'catalog_version' => null];
+
+        if ($type === 'theme' && $key === 'freshbored') {
+            return $none;
+        }
+
+        $catalogItem = $catalogForType[$key] ?? null;
+        $catalogRepo = is_array($catalogItem) ? trim((string)($catalogItem['repo'] ?? '')) : '';
+        $catalogVersion = is_array($catalogItem) && trim((string)($catalogItem['version'] ?? '')) !== ''
+            ? trim((string)$catalogItem['version'])
+            : null;
+        $registry = $installedRegistry[$key] ?? null;
+        $installedRepo = is_array($registry) ? trim((string)($registry['repo'] ?? '')) : '';
+        $source = is_array($registry) ? strtolower(trim((string)($registry['source'] ?? ''))) : '';
+
+        // A theme/plugin installed from a ZIP/repository registry entry with
+        // no repository is local code and is never auto-updated.
+        if ($source === 'zip' && $installedRepo === '') {
+            return $none;
+        }
+        if ($installedRepo !== '') {
+            $sameCatalogRepo = $catalogRepo !== ''
+                && $this->normalizeRepoUrl($catalogRepo) === $this->normalizeRepoUrl($installedRepo);
+            return [
+                'updatable' => true,
+                'repo' => $installedRepo,
+                'catalog_version' => $sameCatalogRepo ? $catalogVersion : null,
+            ];
+        }
+        if (is_array($registry) && $catalogRepo !== '') {
+            // Legacy official installations: entry recorded without repo.
+            return ['updatable' => true, 'repo' => $catalogRepo, 'catalog_version' => $catalogVersion];
+        }
+        // Plugins installed before repo tracking / without installed.json but
+        // present in the verified catalog can still receive official updates.
+        // Themes require a registry entry (or Freshbored, excluded above) so a
+        // custom theme that reuses/builds on a known name is never overwritten.
+        if ($type === 'plugin' && $catalogRepo !== '' && ($catalogItem['official'] ?? false) === true) {
+            return ['updatable' => true, 'repo' => $catalogRepo, 'catalog_version' => $catalogVersion];
+        }
+        return $none;
     }
 
     public function preflight(string $type, string $tag, int $requiredBytes = 0): array

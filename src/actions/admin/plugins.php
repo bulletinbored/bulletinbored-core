@@ -53,6 +53,7 @@ function handle_admin_plugins(string $method): \Bulletin\Response|bool
                 $name = strtolower(trim($_POST['plugin_name'] ?? ''));
                 $result = bb_install_catalog_extension('plugin', $name, !empty($config['allow_catalog_only']), $tag, $_POST['repo'] ?? null);
                 if (!empty($result['success'])) {
+                    bb_installed_record_save('plugin', $name, (string)($result['repo'] ?? ''), (string)($result['manifest']['version'] ?? '1.0.0'));
                     $adminPluginSuccess = 'Installed from catalog';
                 } else {
                     $adminPluginError = $result['message'];

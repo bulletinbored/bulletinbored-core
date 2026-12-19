@@ -31,6 +31,7 @@ function handle_admin_themes(string $method): \Bulletin\Response|bool
                 $name = strtolower(trim($_POST['theme_name'] ?? ''));
                 $result = bb_install_catalog_extension('theme', $name, !empty($config['allow_catalog_only']), $tag, $_POST['repo'] ?? null);
                 if (!empty($result['success'])) {
+                    bb_installed_record_save('theme', $name, (string)($result['repo'] ?? ''), (string)($result['manifest']['version'] ?? '1.0.0'));
                     $adminThemeSuccess = 'Installed from catalog';
                 } else {
                     $adminThemeError = $result['message'];

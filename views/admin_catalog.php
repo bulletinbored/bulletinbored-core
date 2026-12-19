@@ -53,16 +53,21 @@ foreach ($catalog as $item) {
     $type = strtolower((string)($item['type'] ?? 'plugin'));
     $category = (string)($item['category'] ?? 'Other');
 
-    $latestTag = (string)($catalogRemoteVersions[$itemName] ?? '');
+    $latestTag = (string)($catalogRemoteVersions[$type . ':' . $itemName] ?? '');
     if ($latestTag === '' && !empty($item['version'])) {
         $latestTag = (string)$item['version'];
     }
-    $installedItem = $installed['plugins'][$itemName] ?? $installed['themes'][$itemName] ?? null;
+    $installedGroup = $type === 'plugin' ? 'plugins' : ($type === 'theme' ? 'themes' : '');
+    $installedItem = $installedGroup !== '' ? ($installed[$installedGroup][$itemName] ?? null) : null;
     $installedVersion = (string)($installedItem['version'] ?? '');
     $isInstalled = $installedItem !== null;
     $normalizedLatest = $latestTag !== '' ? ltrim($latestTag, 'vV') : '';
     $normalizedInstalled = $installedVersion !== '' ? ltrim($installedVersion, 'vV') : '';
     $updateAvailable = $isInstalled && $normalizedLatest !== '' && $normalizedInstalled !== '' && version_compare($normalizedLatest, $normalizedInstalled, '>');
+    if ($type === 'theme' && $itemName === 'freshbored') {
+        // Bundled default theme; shipped and updated with the core package.
+        $updateAvailable = false;
+    }
     $isOfficial = (($item['official'] ?? false) === true) || (($item['author_type'] ?? '') === 'first_party');
     $isThird = !$isOfficial && $type !== 'core';
 

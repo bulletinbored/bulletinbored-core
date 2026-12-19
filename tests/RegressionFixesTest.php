@@ -22,6 +22,8 @@ require_once __DIR__ . '/../lib/Totp.php';
 require_once __DIR__ . '/../lib/CatalogResolver.php';
 require_once __DIR__ . '/../src/actions/posts-thread.php';
 require_once __DIR__ . '/../src/actions/posts.php';
+require_once __DIR__ . '/../lib/PluginManager.php';
+require_once __DIR__ . '/../lib/ThemeManager.php';
 require_once __DIR__ . '/../lib/UpdateFetcher.php';
 require_once __DIR__ . '/../lib/UpdateBackup.php';
 require_once __DIR__ . '/../lib/UpdateManager.php';
@@ -516,6 +518,101 @@ function test_regression_nested_replies_are_bounded_with_show_more_link(): Test
     return $t;
 }
 
+class RegressionThemeFetcher extends UpdateFetcher
+{
+    public array $calls = [];
+    public array $versions = [];
+
+    public function __construct()
+    {
+        parent::__construct(sys_get_temp_dir() . '/bb_reg_theme_cache_' . uniqid('', true));
+    }
+
+    public function fetchRemoteVersion(string $type, ?string $name = null, ?string $repoUrl = null): ?string
+    {
+        $this->calls[] = [$type, $name, $repoUrl];
+        if ($type === 'core') {
+            return null;
+        }
+        if ($type === 'theme' && $name === 'samename') {
+            return ($repoUrl !== null && str_contains($repoUrl, 'theme-repo')) ? '2.0.0' : '9.9.9';
+        }
+        if ($type === 'theme' && $name === 'noilupi') {
+            return '9.9.9';
+        }
+        return null;
+    }
+
+    public function httpGet(string $url, int $timeout = 10, ?string $token = null): ?string
+    {
+        return null;
+    }
+}
+
+function test_regression_custom_theme_never_gets_false_update(): Test
+{
+    $t = new Test('Regression - custom themes are not matched against catalog updates');
+    require_once __DIR__ . '/../lib/UpdateManager.php';
+    require_once __DIR__ . '/../lib/UpdateFetcher.php';
+
+    $base = sys_get_temp_dir() . '/bb_reg_theme_' . uniqid('', true);
+    @mkdir($base . '/plugins', 0755, true);
+    @mkdir($base . '/themes/freshbored', 0755, true);
+    @mkdir($base . '/themes/noilupi', 0755, true);
+    @mkdir($base . '/themes/samename', 0755, true);
+    @mkdir($base . '/data', 0755, true);
+    file_put_contents($base . '/plugins.json', json_encode(['plugins' => []]));
+    file_put_contents($base . '/themes.json', json_encode(['active' => 'freshbored']));
+    foreach (['freshbored', 'noilupi', 'samename'] as $name) {
+        file_put_contents($base . '/themes/' . $name . '/style.css', 'body{}');
+        file_put_contents($base . '/themes/' . $name . '/manifest.json', json_encode(['name' => $name, 'version' => '1.0.0']));
+    }
+    file_put_contents($base . '/data/installed.json', json_encode([
+        'plugins' => [],
+        'themes' => [
+            'samename' => ['name' => 'samename', 'repo' => 'https://github.com/example/theme-repo', 'version' => '1.0.0'],
+        ],
+    ]));
+
+    $catalog = [
+        ['name' => 'freshbored', 'type' => 'theme', 'repo' => 'https://github.com/bulletinbored/freshbored-theme', 'version' => '9.9.9', 'official' => true],
+        ['name' => 'samename', 'type' => 'plugin', 'repo' => 'https://github.com/example/plugin-repo', 'version' => '8.8.8', 'official' => true],
+        ['name' => 'samename', 'type' => 'theme', 'repo' => 'https://github.com/example/theme-repo', 'version' => '2.0.0', 'official' => true],
+    ];
+
+    $fetcher = new RegressionThemeFetcher();
+    $manager = new UpdateManager($base . '/data/updates.json', null, null, null, $base, $fetcher);
+    $pm = new PluginManager($base . '/plugins', $base . '/plugins.json');
+    $tm = new ThemeManager($base . '/themes', $base . '/themes.json', 'freshbored');
+
+    try {
+        $results = $manager->checkAll('1.3.0', $pm, $tm, $catalog);
+        $t->assertFalse('Bundled freshbored is not offered as a separate theme update', $results['themes']['freshbored']['update_available']);
+        $t->assertFalse('Custom theme based on freshbored gets no false update', $results['themes']['noilupi']['update_available']);
+        $t->assertNull('Custom theme remote is never queried/derived', $results['themes']['noilupi']['remote']);
+        $themeCalls = array_values(array_filter($fetcher->calls, fn($c) => $c[0] === 'theme'));
+        $calledNames = array_column($themeCalls, 1);
+        $t->assertFalse('Custom theme was not even fetched', in_array('noilupi', $calledNames, true));
+
+        $t->assertEquals('Catalog theme resolved from the theme entry, not same-named plugin', '2.0.0', $results['themes']['samename']['remote']);
+        $t->assert('Theme update URL points to the theme repository', str_contains((string)$results['themes']['samename']['update_url'], 'theme-repo'));
+
+        // A custom theme sharing an official catalog name but without an
+        // installed registry entry is not offered an update either.
+        file_put_contents($base . '/data/installed.json', json_encode(['plugins' => [], 'themes' => []]));
+        $tm2 = new ThemeManager($base . '/themes', $base . '/themes.json', 'freshbored');
+        $targetCatalog = [
+            ['name' => 'noilupi', 'type' => 'theme', 'repo' => 'https://github.com/example/official-noilupi', 'version' => '5.0.0', 'official' => true],
+        ];
+        $results2 = $manager->checkAll('1.3.0', $pm, $tm2, $targetCatalog);
+        $t->assertFalse('Custom theme with catalog name but no registry entry is skipped', $results2['themes']['noilupi']['update_available']);
+    } finally {
+        regression_cleanup_dir($base);
+    }
+
+    return $t;
+}
+
 register_tests(
     'test_regression_split_preserves_source_ids_and_visibility',
     'test_regression_merge_transfers_opening_watchers_and_attachments',
@@ -526,5 +623,6 @@ register_tests(
     'test_regression_core_update_requires_matching_checksum',
     'test_regression_misc_security_and_helpers',
     'test_regression_totp_and_catalog_only_and_category_roles',
-    'test_regression_nested_replies_are_bounded_with_show_more_link'
+    'test_regression_nested_replies_are_bounded_with_show_more_link',
+    'test_regression_custom_theme_never_gets_false_update'
 );

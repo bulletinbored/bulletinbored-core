@@ -134,18 +134,32 @@ function handle_admin_catalog(string $method): \Bulletin\Response|bool
     foreach ($catalog as $item) {
         $name = strtolower($item['name'] ?? '');
         $type = strtolower($item['type'] ?? '');
+        if (!in_array($type, ['plugin', 'theme'], true)) {
+            continue;
+        }
+        $group = $type . 's';
         $baseDir = $type === 'plugin' ? __DIR__ . '/../../../plugins' : __DIR__ . '/../../../themes';
         $requiredFile = $type === 'plugin' ? '/manifest.json' : '/style.css';
         $hasFiles = is_dir($baseDir.'/'.$name) && file_exists($baseDir.'/'.$name.$requiredFile);
-        if ($hasFiles && !isset($installed[$type.'s'][$name])) {
+        if ($hasFiles) {
             $manifestPath = $baseDir.'/'.$name.'/manifest.json';
             $manifest = file_exists($manifestPath) ? json_decode(file_get_contents($manifestPath), true) : [];
-            $installed[$type.'s'][$name] = [
-                'name' => $name,
-                'repo' => $item['repo'] ?? '',
-                'version' => $manifest['version'] ?? '1.0.0',
-                'installed_at' => date('c')
-            ];
+            $diskVersion = is_array($manifest) && !empty($manifest['version']) ? (string)$manifest['version'] : '1.0.0';
+            if (!isset($installed[$group][$name])) {
+                $installed[$group][$name] = [
+                    'name' => $name,
+                    'repo' => $item['repo'] ?? '',
+                    'version' => $diskVersion,
+                    'installed_at' => date('c')
+                ];
+            } else {
+                // Reconcile the recorded version with the manifest on disk so a
+                // stale installed.json cannot report a false "Update available".
+                $installed[$group][$name]['version'] = $diskVersion;
+                if (empty($installed[$group][$name]['repo']) && !empty($item['repo'])) {
+                    $installed[$group][$name]['repo'] = $item['repo'];
+                }
+            }
         }
     }
 
@@ -167,7 +181,8 @@ function handle_admin_catalog(string $method): \Bulletin\Response|bool
         $name = strtolower($item['name'] ?? '');
         $type = strtolower($item['type'] ?? '');
         $repo = $item['repo'] ?? '';
-        $catalogRemoteVersions[$name] = $updateManager->getRemoteVersion($type, $name, $repo);
+        // Type-scoped key: plugins and themes can share names.
+        $catalogRemoteVersions[$type . ':' . $name] = $updateManager->getRemoteVersion($type, $name, $repo);
     }
 
     include __DIR__ . '/../../../views/admin_catalog.php';
