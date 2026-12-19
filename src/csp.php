@@ -43,10 +43,50 @@ function build_hsts_header(array $config = []): ?string
 }
 
 /**
+ * Sanitize extra CSP origins configured by extensions (e.g. privacybored
+ * analytics services enabled after consent). Only bare HTTPS/WSS origins are
+ * accepted: paths, wildcards in the scheme and inline keywords are rejected so
+ * a configuration mistake cannot weaken the policy with script-src unsafe-inline.
+ *
+ * @param mixed $origins
+ * @return string[]
+ */
+function bb_csp_clean_origins(mixed $origins): array
+{
+    if (!is_array($origins)) {
+        return [];
+    }
+    $clean = [];
+    foreach ($origins as $origin) {
+        if (!is_string($origin)) {
+            continue;
+        }
+        $origin = trim($origin);
+        if ($origin === '' || !preg_match('#^(https|wss)://[a-z0-9*.-]+(?::\d+)?$#i', $origin)) {
+            continue;
+        }
+        $origin = strtolower($origin);
+        if (!in_array($origin, $clean, true)) {
+            $clean[] = $origin;
+        }
+    }
+    return $clean;
+}
+
+/**
+ * Build the extra-origin suffix for one CSP directive.
+ */
+function bb_csp_directive_suffix(array $extra, string $directive): string
+{
+    $origins = bb_csp_clean_origins($extra[$directive] ?? []);
+    return $origins === [] ? '' : ' ' . implode(' ', $origins);
+}
+
+/**
  * Send the security headers.
  *
  * @param string    $nonce  CSP nonce.
- * @param array     $config Forum configuration (HSTS settings).
+ * @param array     $config Forum configuration (HSTS settings, optional csp_extra).
  * @param bool|null $isHttps Whether the visitor is on HTTPS. Pass the value
  *                           already resolved through trusted proxies: behind a
  *                           reverse proxy PHP sees plain HTTP, so detecting it
@@ -70,6 +110,15 @@ function send_security_headers(string $nonce, array $config = [], ?bool $isHttps
         }
     }
     if (!headers_sent()) {
-        header("Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-{$nonce}' https://platform.twitter.com https://cdn.syndication.twimg.com https://challenges.cloudflare.com; style-src 'self' 'nonce-{$nonce}'; style-src-attr 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https: https://*.twimg.com; media-src 'self' https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://platform.twitter.com https://publish.twitter.com https://syndication.twitter.com https://www.instagram.com https://connect.facebook.net https://www.facebook.com https://facebook.com https://challenges.cloudflare.com; connect-src 'self' https://publish.twitter.com https://platform.twitter.com https://syndication.twitter.com https://cdn.syndication.twimg.com https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
+        $extra = isset($config['csp_extra']) && is_array($config['csp_extra']) ? $config['csp_extra'] : [];
+        $csp = "default-src 'self'; script-src 'self' 'nonce-{$nonce}' https://platform.twitter.com https://cdn.syndication.twimg.com https://challenges.cloudflare.com" . bb_csp_directive_suffix($extra, 'script-src')
+            . "; style-src 'self' 'nonce-{$nonce}" . bb_csp_directive_suffix($extra, 'style-src')
+            . "; style-src-attr 'unsafe-inline'; font-src 'self' data:" . bb_csp_directive_suffix($extra, 'font-src')
+            . "; img-src 'self' data: https: https://*.twimg.com" . bb_csp_directive_suffix($extra, 'img-src')
+            . "; media-src 'self' https:" . bb_csp_directive_suffix($extra, 'media-src')
+            . "; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://platform.twitter.com https://publish.twitter.com https://syndication.twitter.com https://www.instagram.com https://connect.facebook.net https://www.facebook.com https://facebook.com https://challenges.cloudflare.com" . bb_csp_directive_suffix($extra, 'frame-src')
+            . "; connect-src 'self' https://publish.twitter.com https://platform.twitter.com https://syndication.twitter.com https://cdn.syndication.twimg.com https://challenges.cloudflare.com" . bb_csp_directive_suffix($extra, 'connect-src')
+            . "; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+        header("Content-Security-Policy: {$csp}");
     }
 }
