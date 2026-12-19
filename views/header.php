@@ -22,13 +22,20 @@ function render_header($title = 'bulletinbored', $options = []) {
     }
 
     $GLOBALS['layoutOptions'] = $options;
+    $documentTitle = $title . ' - ' . strip_tags($siteName);
+    if (!empty($GLOBALS['pluginManager']) && method_exists($GLOBALS['pluginManager'], 'filter')) {
+        $filteredTitle = $GLOBALS['pluginManager']->filter('document_title', $documentTitle, $title, $options);
+        if (is_string($filteredTitle) && $filteredTitle !== '') {
+            $documentTitle = $filteredTitle;
+        }
+    }
 ?>
 <!DOCTYPE html>
 <html lang="<?= escape($lang ?? 'en') ?>">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><?= escape($title) ?> - <?= escape(strip_tags($siteName)) ?></title>
+    <title><?= escape($documentTitle) ?></title>
     <link href="<?= base_url() ?>/assets/vendor/bootstrap.min.css" rel="stylesheet">
     <link href="<?= base_url() ?>/assets/vendor/fontawesome.min.css?v=20261219" rel="stylesheet">
     <?php if ($siteFavicon): ?>
