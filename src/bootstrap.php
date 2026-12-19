@@ -271,7 +271,13 @@ function load_lang_file(string $path): array
 }
 
 $coreLangFile = __DIR__ . '/../lang/' . $lang . '.json';
-$app->i18n['core'] = load_lang_file($coreLangFile);
+$coreTranslations = load_lang_file($coreLangFile);
+if ($lang !== 'en') {
+    // Fall back to English so an incomplete or outdated language pack shows a
+    // readable string instead of the raw translation key.
+    $coreTranslations += load_lang_file(__DIR__ . '/../lang/en.json');
+}
+$app->i18n['core'] = $coreTranslations;
 // Back-compat alias: code that still does `global $translations` keeps working.
 $translations = &$app->i18n['core'];
 

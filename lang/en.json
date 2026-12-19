@@ -599,5 +599,6 @@
     "no_backups": "No backups found.",
     "type_core": "Core",
     "type_database": "Database",
-    "can_manage_backups": "Manage backups"
+    "can_manage_backups": "Manage backups",
+    "admin_settings": "Admin Settings"
 }
