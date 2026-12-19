@@ -793,8 +793,11 @@ function test_regression_sqlite_sequence_preserved_on_rebuild(): Test
     $legacy->exec("INSERT INTO threads (id, title) VALUES (50, 'fifty')");
     $legacy->exec("UPDATE sqlite_sequence SET seq = 10 WHERE name = 'threads'");
     (new SqliteSequenceFloor())->up($legacy);
+    $seqAfterFloor = (int)$legacy->query("SELECT seq FROM sqlite_sequence WHERE name = 'threads'")->fetchColumn();
+    $t->assertEquals('Sequence floor raises lowered sqlite_sequence to max(id)', 50, $seqAfterFloor);
+    $legacy->exec("DELETE FROM threads WHERE id = 50");
     $legacy->exec("INSERT INTO threads (title) VALUES ('next')");
-    $t->assertTrue('Sequence floor raises lowered sqlite_sequence to max(id)', (int)$legacy->lastInsertId() > 50);
+    $t->assertTrue('Deleting max row after floor does not reuse old id', (int)$legacy->lastInsertId() > 50);
 
     return $t;
 }
@@ -1097,31 +1100,86 @@ function test_regression_mysql_backup_restore_integration(): Test
         ]);
         $src->exec("CREATE TABLE items (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100), updated INT NOT NULL DEFAULT 0) ENGINE=InnoDB");
         $src->exec("INSERT INTO items (name) VALUES ('alpha'), ('beta')");
-        $src->exec("CREATE VIEW items_view AS SELECT id, name FROM items");
+        $src->exec("CREATE TABLE calc (id INT AUTO_INCREMENT PRIMARY KEY, base INT NOT NULL, doubled INT GENERATED ALWAYS AS (base * 2) STORED) ENGINE=InnoDB");
+        $src->exec("INSERT INTO calc (base) VALUES (21)");
+        // Deliberately reverse alphabetical order for dependent views.
+        $src->exec("CREATE VIEW z_base_view AS SELECT id, name FROM items");
+        $src->exec("CREATE VIEW a_dep_view AS SELECT id, name FROM z_base_view");
         $src->exec("CREATE TRIGGER items_bi BEFORE INSERT ON items FOR EACH ROW SET NEW.updated = 1");
 
         $result = bb_backup_database($src, ['db_driver' => 'mysql'], $dir, 'mysql');
         $t->assertTrue('MySQL backup succeeded', !empty($result['ok']) && !empty($result['path']));
         if (!empty($result['path']) && is_file($result['path'])) {
             $dump = (string)file_get_contents($result['path']);
-            $t->assertTrue('Dump contains views', str_contains($dump, 'items_view'));
+            $t->assertTrue('Dump contains dependent views', str_contains($dump, 'z_base_view') && str_contains($dump, 'a_dep_view'));
             $t->assertTrue('Dump contains triggers', str_contains($dump, 'items_bi'));
             $t->assertTrue('Dump contains completion footer', str_contains($dump, '-- bulletinbored backup complete'));
+            $t->assertTrue('Dependent view is exported after its dependency', strpos($dump, 'z_base_view') < strpos($dump, 'a_dep_view'));
             $dst = new PDO("mysql:host={$host};port={$port};dbname={$dstDb};charset=utf8mb4", $user, $pass, [
                 PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             ]);
             regression_mysql_restore_dump($dst, $dump);
             $t->assertEquals('Restored rows match', 2, (int)$dst->query('SELECT COUNT(*) FROM items')->fetchColumn());
-            $t->assertEquals('Restored view works', 2, (int)$dst->query('SELECT COUNT(*) FROM items_view')->fetchColumn());
+            $t->assertEquals('Restored dependent view works', 2, (int)$dst->query('SELECT COUNT(*) FROM a_dep_view')->fetchColumn());
+            $t->assertEquals('Generated column table restored', 42, (int)$dst->query('SELECT doubled FROM calc LIMIT 1')->fetchColumn());
             $dst->exec("INSERT INTO items (name) VALUES ('gamma')");
             $updated = (int)$dst->query("SELECT updated FROM items WHERE name = 'gamma'")->fetchColumn();
             $t->assertEquals('Restored trigger works', 1, $updated);
         }
+        $src->exec("CREATE TABLE legacy_items (id INT PRIMARY KEY) ENGINE=MyISAM");
+        $nonTrans = bb_backup_database($src, ['db_driver' => 'mysql'], $dir, 'mysql');
+        $t->assertFalse('Non-transactional table aborts consistent backup by default', !empty($nonTrans['ok']));
+        $src->exec("DROP TABLE legacy_items");
     } finally {
         try { $rootPdo->exec("DROP DATABASE IF EXISTS `{$srcDb}`"); } catch (Throwable $e) {}
         try { $rootPdo->exec("DROP DATABASE IF EXISTS `{$dstDb}`"); } catch (Throwable $e) {}
         regression_cleanup_dir($dir);
     }
+    return $t;
+}
+
+
+function test_regression_backup_retention_listing_and_management(): Test
+{
+    $t = new Test('Regression - backup retention, listing, usage and deletion');
+    $dir = sys_get_temp_dir() . '/bb_reg_retention_' . uniqid('', true);
+    @mkdir($dir . '/backups/core_old/data', 0755, true);
+    @mkdir($dir . '/backups/core_recent1', 0755, true);
+    @mkdir($dir . '/backups/core_recent2', 0755, true);
+    $old = time() - (45 * 86400);
+    foreach (['core_old', 'core_recent1', 'core_recent2'] as $i => $core) {
+        @mkdir($dir . '/backups/' . $core . '/data', 0755, true);
+        file_put_contents($dir . '/backups/' . $core . '/data/file.bin', str_repeat('x', 100 + $i));
+        $manifest = json_encode(['complete' => true, 'entries' => ['data']]);
+        file_put_contents($dir . '/backups/' . $core . '.json', (string)$manifest);
+        $time = $core === 'core_old' ? $old : time() - (86400 * $i);
+        touch($dir . '/backups/' . $core, $time);
+        touch($dir . '/backups/' . $core . '.json', $time);
+    }
+    foreach (['db_old.sql' => $old, 'db_recent1.sql' => time() - 3600, 'db_recent2.sql' => time()] as $name => $time) {
+        file_put_contents($dir . '/backups/' . $name, 'dump-' . $name);
+        touch($dir . '/backups/' . $name, $time);
+    }
+    $list = bb_backup_list_all($dir . '/backups');
+    $t->assertEquals('Lists core and database backups', 6, count($list));
+    $usage = bb_backup_usage($dir . '/backups');
+    $t->assertEquals('Usage counts artifacts', 6, $usage['count']);
+    $t->assertTrue('Usage reports bytes', $usage['bytes'] > 0);
+
+    $pruned = bb_backup_prune($dir . '/backups', 2, 30);
+    $t->assertTrue('Old core backup pruned', in_array('core_old', $pruned['removed'], true));
+    $t->assertTrue('Old database backup pruned', in_array('db_old.sql', $pruned['removed'], true));
+    $t->assertFalse('Old core directory removed', is_dir($dir . '/backups/core_old'));
+    $t->assertFalse('Old core manifest removed', is_file($dir . '/backups/core_old.json'));
+    $t->assertTrue('Newest backups kept', bb_backup_find($dir . '/backups', 'db_recent2.sql') !== null && bb_backup_find($dir . '/backups', 'core_recent1') !== null);
+    $t->assertTrue('Prune reports freed bytes', $pruned['freed_bytes'] > 0);
+
+    $t->assertTrue('Delete database backup', bb_backup_delete_entry($dir . '/backups', 'db_recent2.sql'));
+    $t->assertFalse('Deleted backup no longer listed', bb_backup_find($dir . '/backups', 'db_recent2.sql') !== null);
+    $t->assertFalse('Path traversal lookup rejected', bb_backup_find($dir . '/backups', '../secret') !== null);
+    $t->assertFalse('Unknown backup delete fails safely', bb_backup_delete_entry($dir . '/backups', 'nope.sql'));
+
+    regression_cleanup_dir($dir);
     return $t;
 }
 
@@ -1144,5 +1202,6 @@ register_tests(
     'test_regression_database_backup_consistent_and_update_aborts',
     'test_regression_config_manager_update_and_fulltext_fallback_and_warning',
     'test_regression_moderation_permission_independence',
-    'test_regression_mysql_backup_restore_integration'
+    'test_regression_mysql_backup_restore_integration',
+    'test_regression_backup_retention_listing_and_management'
 );

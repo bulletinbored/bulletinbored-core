@@ -412,8 +412,11 @@ function process_email_queue(int $limit = 5, ?callable $sender = null): int
         foreach ($candidates as $candidate) {
             $id = (int)$candidate['id'];
             try {
+                // Compute the claim timestamp per message: a long-running cron
+                // batch must not mark later messages as older than they are.
+                $claimNowSql = date('Y-m-d H:i:s');
                 $claim = $pdo->prepare("UPDATE email_queue SET status = 'processing', claimed_at = ?, attempts = attempts + 1 WHERE id = ? AND status = 'pending' AND attempts < 5 AND (available_at IS NULL OR available_at <= ?)");
-                $claim->execute([$nowSql, $id, $nowSql]);
+                $claim->execute([$claimNowSql, $id, $claimNowSql]);
                 if ($claim->rowCount() !== 1) {
                     continue;
                 }

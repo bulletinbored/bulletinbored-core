@@ -141,6 +141,8 @@ function bb_build_url(string $base, string $action, array $params = []): string
             return $base . '/admin/plugins' . (!empty($query) ? '?' . http_build_query($query) : '');
         case 'admin_diagnostics':
             return $base . '/admin/diagnostics' . (!empty($query) ? '?' . http_build_query($query) : '');
+        case 'admin_backup_download':
+            return $base . '/admin/diagnostics/backup-download' . (!empty($query) ? '?' . http_build_query($query) : '');
         case 'admin_catalog':
             return $base . '/admin/catalog' . (!empty($query) ? '?' . http_build_query($query) : '');
         case 'admin_themes':

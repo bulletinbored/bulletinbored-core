@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/../../../lib/DatabaseBackup.php';
+
 function handle_admin_diagnostics_get(): \Bulletin\Response|bool
 {
     global $config, $pdo;
@@ -7,20 +9,49 @@ function handle_admin_diagnostics_get(): \Bulletin\Response|bool
 
     $cleanupMessage = '';
     $cleanupRemoved = null;
-    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cleanup_uploads'])) {
-        if (!csrf_validate_request()) {
-            throw new \Bulletin\ForbiddenException('CSRF token invalid');
-        }
-        if (!rate_limit('admin_cleanup_uploads', 10, 3600, (string)($_SESSION['user_id'] ?? 0))) {
-            throw new \Bulletin\TooManyRequestsException('You are cleaning uploads too fast. Please try again later.');
-        }
-        if ($pdo instanceof PDO) {
-            $cleanupRemoved = bb_cleanup_orphan_uploads($pdo);
-            $cleanupMessage = t('orphan_uploads_cleaned') . ': ' . $cleanupRemoved;
-            log_admin_action('uploads_cleanup', ['removed' => $cleanupRemoved]);
+    $backupMessage = '';
+    $backupError = '';
+    $backupsDir = bb_backup_default_dir();
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+        $postAction = isset($_POST['cleanup_uploads']) ? 'cleanup_uploads'
+            : (isset($_POST['delete_backup']) ? 'delete_backup'
+            : (isset($_POST['prune_backups']) ? 'prune_backups' : ''));
+        if ($postAction !== '') {
+            if (!csrf_validate_request()) {
+                throw new \Bulletin\ForbiddenException('CSRF token invalid');
+            }
+            $rateAction = $postAction === 'cleanup_uploads' ? 'admin_cleanup_uploads' : 'admin_backups';
+            if (!rate_limit($rateAction, 10, 3600, (string)($_SESSION['user_id'] ?? 0))) {
+                throw new \Bulletin\TooManyRequestsException('You are performing backup/cleanup actions too fast. Please try again later.');
+            }
+            if ($postAction === 'cleanup_uploads') {
+                if ($pdo instanceof PDO) {
+                    $cleanupRemoved = bb_cleanup_orphan_uploads($pdo);
+                    $cleanupMessage = t('orphan_uploads_cleaned') . ': ' . $cleanupRemoved;
+                    log_admin_action('uploads_cleanup', ['removed' => $cleanupRemoved]);
+                }
+            } elseif ($postAction === 'delete_backup') {
+                $backupName = trim((string)($_POST['backup_name'] ?? ''));
+                if ($backupName !== '' && bb_backup_delete_entry($backupsDir, $backupName)) {
+                    $backupMessage = t('backup_deleted') . ': ' . basename($backupName);
+                    log_admin_action('backup_delete', ['backup' => basename($backupName)]);
+                } else {
+                    $backupError = t('backup_delete_failed');
+                }
+            } elseif ($postAction === 'prune_backups') {
+                $keepCount = (int)($config['backup_retention_count'] ?? 5);
+                $keepDays = (int)($config['backup_retention_days'] ?? 30);
+                $pruned = bb_backup_prune($backupsDir, $keepCount, $keepDays);
+                $backupMessage = t('backup_pruned', ['n' => count($pruned['removed']), 'bytes' => number_format((int)$pruned['freed_bytes'])]);
+                log_admin_action('backup_prune', ['removed' => count($pruned['removed']), 'freed' => $pruned['freed_bytes']]);
+            }
         }
     }
     $orphanUploads = ($pdo instanceof PDO) ? bb_find_orphan_uploads($pdo) : ['files' => [], 'rows' => [], 'bytes' => 0];
+    $backups = bb_backup_list_all($backupsDir);
+    $backupUsage = bb_backup_usage($backupsDir);
+    $backupRetentionCount = max(1, (int)($config['backup_retention_count'] ?? 5));
+    $backupRetentionDays = max(1, (int)($config['backup_retention_days'] ?? 30));
 
     $diag = [];
 
@@ -97,4 +128,62 @@ function handle_admin_diagnostics_get(): \Bulletin\Response|bool
 
     include __DIR__ . '/../../../views/admin_diagnostics.php';
     return true;
+}
+
+
+function handle_admin_backup_download(): \Bulletin\Response|bool
+{
+    bb_require_permission('settings.manage');
+    $backupsDir = bb_backup_default_dir();
+    $entry = bb_backup_find($backupsDir, (string)($_GET['file'] ?? ''));
+    if ($entry === null) {
+        throw new \Bulletin\NotFoundException('Backup not found');
+    }
+    $downloadName = $entry['name'];
+    $filePath = $entry['path'];
+    $isZip = false;
+    if ($entry['type'] === 'core') {
+        if (!class_exists('ZipArchive')) {
+            throw new \Bulletin\NotFoundException('ZIP extension required to download core backups');
+        }
+        $tmpZip = tempnam(sys_get_temp_dir(), 'bbbackup') . '.zip';
+        $zip = new ZipArchive();
+        if ($zip->open($tmpZip, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+            @unlink($tmpZip);
+            throw new \Bulletin\NotFoundException('Could not package core backup');
+        }
+        $baseLen = strlen(rtrim($filePath, '/')) + 1;
+        $it = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($filePath, FilesystemIterator::SKIP_DOTS)
+        );
+        foreach ($it as $file) {
+            if ($file->isFile() && !$file->isLink()) {
+                $relative = str_replace('\\', '/', substr($file->getPathname(), $baseLen));
+                $zip->addFile($file->getPathname(), $relative);
+            }
+        }
+        $zip->close();
+        $filePath = $tmpZip;
+        $downloadName = $entry['name'] . '.zip';
+        $isZip = true;
+    }
+    if (!is_file($filePath) || (int)@filesize($filePath) <= 0) {
+        if ($isZip) {
+            @unlink($filePath);
+        }
+        throw new \Bulletin\NotFoundException('Backup file not found');
+    }
+    $safeName = preg_replace('/[\x00-\x1F\x7F\r\n"]/', '', basename($downloadName)) ?: 'backup.bin';
+    if (!headers_sent()) {
+        header('Content-Type: application/octet-stream');
+        header('X-Content-Type-Options: nosniff');
+        header('Content-Disposition: attachment; filename="' . $safeName . '"');
+        header('Content-Length: ' . (string)filesize($filePath));
+        header('Cache-Control: private, no-store');
+    }
+    readfile($filePath);
+    if ($isZip) {
+        @unlink($filePath);
+    }
+    exit;
 }

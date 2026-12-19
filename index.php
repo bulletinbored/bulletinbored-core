@@ -225,6 +225,7 @@ $router->middleware('admin')->group(function($router) {
     $router->post('/admin/langs', fn() => handle_admin_langs('POST'));
     $router->get('/admin/diagnostics', fn() => handle_admin_diagnostics_get());
     $router->post('/admin/diagnostics', fn() => handle_admin_diagnostics_get());
+    $router->get('/admin/diagnostics/backup-download', fn() => handle_admin_backup_download());
     $router->get('/admin/plugins', fn() => handle_admin_plugins('GET'));
     $router->post('/admin/plugins', fn() => handle_admin_plugins('POST'));
     $router->get('/admin/themes', fn() => handle_admin_themes('GET'));

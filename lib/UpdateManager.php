@@ -35,18 +35,20 @@ class UpdateManager
 
         $dataDir = dirname($manifestPath);
         $this->fetcher = $fetcher ?? new UpdateFetcher($dataDir, $updateServer, $githubToken, $updateMirror);
-        // Injectable so the failure paths (disk full, permission denied) can be
-        // exercised without filling a filesystem.
-        $this->backup = $backup ?? new UpdateBackup($dataDir, $this->rootDir);
 
         // Prereleases are opt-in: a stable installation must never be offered
         // 1.0.0-rc.1, while an installation already running a prerelease may
         // follow the next one.
         $this->allowPrerelease = false;
+        $appConfig = [];
         if (class_exists('App')) {
             $appConfig = App::getInstance()->config;
             $this->allowPrerelease = !empty($appConfig['allow_prerelease_updates']);
         }
+        $maxCoreBackups = max(1, (int)($appConfig['backup_retention_count'] ?? 5));
+        // Injectable so the failure paths (disk full, permission denied) can be
+        // exercised without filling a filesystem.
+        $this->backup = $backup ?? new UpdateBackup($dataDir, $this->rootDir, $maxCoreBackups);
     }
 
     /**

@@ -23,9 +23,8 @@ function bb_backup_database(?PDO $pdo, array $config, string $backupDir, string 
         }
     }
     if ($driver === 'sqlite') {
-        return bb_backup_database_sqlite($pdo, $config, $backupDir, $prefix);
-    }
-    if ($driver === 'mysql') {
+        $result = bb_backup_database_sqlite($pdo, $config, $backupDir, $prefix);
+    } elseif ($driver === 'mysql') {
         if (!$pdo instanceof PDO) {
             if (empty($config['db_name'])) {
                 return ['ok' => true, 'path' => null, 'error' => null, 'skipped' => true];
@@ -38,9 +37,22 @@ function bb_backup_database(?PDO $pdo, array $config, string $backupDir, string 
                 return ['ok' => false, 'path' => null, 'error' => 'Cannot connect for MySQL backup: ' . $e->getMessage(), 'skipped' => false];
             }
         }
-        return bb_backup_database_mysql($pdo, $backupDir, $prefix);
+        $result = bb_backup_database_mysql($pdo, $backupDir, $prefix, [
+            'allow_non_transactional' => !empty($config['backup_allow_non_transactional']),
+        ]);
+    } else {
+        return ['ok' => true, 'path' => null, 'error' => null, 'skipped' => true];
     }
-    return ['ok' => true, 'path' => null, 'error' => null, 'skipped' => true];
+    if (!empty($result['ok']) && !empty($result['path'])) {
+        try {
+            $count = (int)($config['backup_retention_count'] ?? 5);
+            $days = (int)($config['backup_retention_days'] ?? 30);
+            bb_backup_prune($backupDir, $count, $days);
+        } catch (Throwable $e) {
+            error_log('DatabaseBackup: retention cleanup failed: ' . $e->getMessage());
+        }
+    }
+    return $result;
 }
 
 function bb_backup_ensure_dir(string $dir): bool
@@ -148,7 +160,7 @@ function bb_backup_mysql_strip_definer(string $sql): string
  *
  * @return array{ok:bool,path:?string,error:?string,skipped:bool}
  */
-function bb_backup_database_mysql(PDO $pdo, string $backupDir, string $prefix): array
+function bb_backup_database_mysql(PDO $pdo, string $backupDir, string $prefix, array $options = []): array
 {
     if (!bb_backup_ensure_dir($backupDir)) {
         return ['ok' => false, 'path' => null, 'error' => 'Cannot create database backup directory: ' . $backupDir, 'skipped' => false];
@@ -191,7 +203,81 @@ function bb_backup_database_mysql(PDO $pdo, string $backupDir, string $prefix): 
             }
         }
 
+        // Transactional snapshot does not cover non-transactional engines
+        // (MyISAM, etc.): fail closed unless explicitly allowed.
+        $nonTransactional = [];
+        try {
+            $engStmt = $pdo->query("SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'");
+            foreach ($engStmt->fetchAll(PDO::FETCH_ASSOC) as $engRow) {
+                $engine = strtoupper((string)($engRow['ENGINE'] ?? ''));
+                if ($engine !== '' && $engine !== 'INNODB') {
+                    $nonTransactional[] = (string)($engRow['TABLE_NAME'] ?? '?') . ' (' . $engine . ')';
+                }
+            }
+        } catch (Throwable $e) {
+        }
+        if ($nonTransactional !== [] && empty($options['allow_non_transactional'])) {
+            throw new RuntimeException('non-transactional tables prevent a consistent snapshot: ' . implode(', ', $nonTransactional) . ' (set backup_allow_non_transactional to override)');
+        }
+
+        // Order views so dependent views are created after the views they use.
+        $viewDeps = [];
+        $viewSet = array_flip($views);
+        try {
+            $usageStmt = $pdo->query("SELECT VIEW_NAME, TABLE_NAME FROM information_schema.VIEW_TABLE_USAGE WHERE VIEW_SCHEMA = DATABASE() AND TABLE_SCHEMA = DATABASE()");
+            foreach ($usageStmt->fetchAll(PDO::FETCH_ASSOC) as $usageRow) {
+                $v = (string)($usageRow['VIEW_NAME'] ?? '');
+                $dep = (string)($usageRow['TABLE_NAME'] ?? '');
+                if ($v !== '' && $dep !== '' && isset($viewSet[$dep])) {
+                    $viewDeps[$v][$dep] = true;
+                }
+            }
+        } catch (Throwable $e) {
+            // MariaDB builds without VIEW_TABLE_USAGE: inspect VIEW_DEFINITION
+            // for references to other views instead.
+            try {
+                $defsStmt = $pdo->query("SELECT TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = DATABASE()");
+                foreach ($defsStmt->fetchAll(PDO::FETCH_ASSOC) as $defRow) {
+                    $v = (string)($defRow['TABLE_NAME'] ?? '');
+                    $definition = (string)($defRow['VIEW_DEFINITION'] ?? '');
+                    if ($v === '' || $definition === '') {
+                        continue;
+                    }
+                    foreach ($views as $candidate) {
+                        if ($candidate === $v) {
+                            continue;
+                        }
+                        if (preg_match('/(?:`|\'|"|\b)' . preg_quote($candidate, '/') . '(?:`|\'|"|\b)/i', $definition)) {
+                            $viewDeps[$v][$candidate] = true;
+                        }
+                    }
+                }
+            } catch (Throwable $e2) {
+            }
+        }
+        $orderedViews = [];
+        $visiting = [];
+        $visited = [];
+        $visitView = function (string $view) use (&$visitView, &$orderedViews, &$visiting, &$visited, $viewDeps, $views): void {
+            if (isset($visited[$view]) || isset($visiting[$view])) {
+                return;
+            }
+            $visiting[$view] = true;
+            foreach (array_keys($viewDeps[$view] ?? []) as $dep) {
+                $visitView($dep);
+            }
+            unset($visiting[$view]);
+            $visited[$view] = true;
+            $orderedViews[] = $view;
+        };
+        foreach ($views as $view) {
+            $visitView($view);
+        }
+
         bb_backup_write($fp, "-- bulletinbored database backup\nSET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\n");
+        if ($nonTransactional !== []) {
+            bb_backup_write($fp, "-- WARNING: non-transactional tables: " . implode(', ', $nonTransactional) . "\n");
+        }
 
         foreach ($tables as $table) {
             $quotedTable = bb_backup_mysql_ident($table);
@@ -202,17 +288,46 @@ function bb_backup_database_mysql(PDO $pdo, string $backupDir, string $prefix): 
                 throw new RuntimeException('SHOW CREATE TABLE failed for ' . $table);
             }
             bb_backup_write($fp, "DROP TABLE IF EXISTS {$quotedTable};\n{$createSql};\n");
-            $select = $pdo->query('SELECT * FROM ' . $quotedTable);
-            while (($row = $select->fetch(PDO::FETCH_ASSOC)) !== false) {
+
+            // Exclude generated columns from INSERT: MySQL rejects explicit
+            // values for generated columns.
+            $writeColumns = [];
+            try {
+                $colStmt = $pdo->prepare("SELECT COLUMN_NAME, EXTRA, GENERATION_EXPRESSION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION");
+                $colStmt->execute([$table]);
+                foreach ($colStmt->fetchAll(PDO::FETCH_ASSOC) as $colRow) {
+                    $extra = strtoupper((string)($colRow['EXTRA'] ?? ''));
+                    $generation = trim((string)($colRow['GENERATION_EXPRESSION'] ?? ''));
+                    if (str_contains($extra, 'GENERATED') || $generation !== '') {
+                        continue;
+                    }
+                    $writeColumns[] = (string)$colRow['COLUMN_NAME'];
+                }
+            } catch (Throwable $e) {
+                $writeColumns = [];
+            }
+            $selectColumns = [];
+            if ($writeColumns !== []) {
+                foreach ($writeColumns as $colName) {
+                    $selectColumns[] = bb_backup_mysql_ident($colName);
+                }
+                $selectSql = implode(', ', $selectColumns);
+                $select = $pdo->query('SELECT ' . $selectSql . ' FROM ' . $quotedTable);
+                $columnSql = ' (' . $selectSql . ')';
+            } else {
+                $select = $pdo->query('SELECT * FROM ' . $quotedTable);
+                $columnSql = '';
+            }
+            while (($row = $select->fetch(PDO::FETCH_NUM)) !== false) {
                 $values = [];
                 foreach ($row as $value) {
                     $values[] = $value === null ? 'NULL' : $pdo->quote((string)$value);
                 }
-                bb_backup_write($fp, 'INSERT INTO ' . $quotedTable . ' VALUES (' . implode(',', $values) . ");\n");
+                bb_backup_write($fp, 'INSERT INTO ' . $quotedTable . $columnSql . ' VALUES (' . implode(',', $values) . ");\n");
             }
         }
 
-        foreach ($views as $view) {
+        foreach ($orderedViews as $view) {
             $quotedView = bb_backup_mysql_ident($view);
             $viewStmt = $pdo->query('SHOW CREATE VIEW ' . $quotedView);
             $viewRow = $viewStmt->fetch(PDO::FETCH_NUM);
@@ -285,4 +400,218 @@ function bb_backup_database_mysql(PDO $pdo, string $backupDir, string $prefix): 
         }
         return ['ok' => false, 'path' => null, 'error' => 'MySQL PHP dump failed: ' . $e->getMessage(), 'skipped' => false];
     }
+}
+
+
+/**
+ * Directory used for automatic database/core backups.
+ */
+function bb_backup_default_dir(): string
+{
+    return dirname(__DIR__) . '/data/backups';
+}
+
+function bb_backup_dir_size(string $path): int
+{
+    if (is_file($path)) {
+        return (int)@filesize($path);
+    }
+    if (!is_dir($path) || is_link($path)) {
+        return 0;
+    }
+    $size = 0;
+    $it = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS)
+    );
+    foreach ($it as $file) {
+        if ($file->isFile() && !$file->isLink()) {
+            $size += (int)$file->getSize();
+        }
+    }
+    return $size;
+}
+
+/**
+ * List recognized core-update and database backup artifacts in $backupDir.
+ *
+ * @return array<int, array{name:string,type:string,path:string,size:int,mtime:int,complete:bool,downloadable:bool}>
+ */
+function bb_backup_list_all(string $backupDir): array
+{
+    if (!is_dir($backupDir)) {
+        return [];
+    }
+    $entries = [];
+    foreach (scandir($backupDir) ?: [] as $name) {
+        if ($name === '.' || $name === '..' || $name[0] === '.' || str_ends_with($name, '.tmp')) {
+            continue;
+        }
+        $path = rtrim($backupDir, '/') . '/' . $name;
+        if (is_link($path)) {
+            continue;
+        }
+        if (is_dir($path) && str_starts_with($name, 'core_')) {
+            $manifestPath = $path . '.json';
+            $complete = false;
+            if (is_file($manifestPath)) {
+                $manifest = json_decode((string)@file_get_contents($manifestPath), true);
+                $complete = is_array($manifest) && !empty($manifest['complete']);
+            }
+            $entries[] = [
+                'name' => $name,
+                'type' => 'core',
+                'path' => $path,
+                'size' => bb_backup_dir_size($path),
+                'mtime' => (int)@filemtime($path),
+                'complete' => $complete,
+                'downloadable' => true,
+            ];
+        } elseif (is_file($path)) {
+            $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+            if (in_array($ext, ['sql', 'sqlite', 'db'], true)) {
+                $size = (int)@filesize($path);
+                $entries[] = [
+                    'name' => $name,
+                    'type' => 'database',
+                    'path' => $path,
+                    'size' => $size,
+                    'mtime' => (int)@filemtime($path),
+                    'complete' => $size > 0,
+                    'downloadable' => true,
+                ];
+            }
+        }
+    }
+    usort($entries, fn($a, $b) => ($b['mtime'] <=> $a['mtime']) ?: strcmp($b['name'], $a['name']));
+    return $entries;
+}
+
+/**
+ * @return array{bytes:int,count:int,core_count:int,database_count:int}
+ */
+function bb_backup_usage(string $backupDir): array
+{
+    $entries = bb_backup_list_all($backupDir);
+    $bytes = 0;
+    $core = 0;
+    $db = 0;
+    foreach ($entries as $entry) {
+        $bytes += (int)$entry['size'];
+        if ($entry['type'] === 'core') {
+            $core++;
+        } else {
+            $db++;
+        }
+    }
+    return ['bytes' => $bytes, 'count' => count($entries), 'core_count' => $core, 'database_count' => $db];
+}
+
+/**
+ * Look up a backup entry by basename (never accepts paths).
+ */
+function bb_backup_find(string $backupDir, string $name): ?array
+{
+    $name = basename(trim($name));
+    if ($name === '' || $name === '.' || $name === '..') {
+        return null;
+    }
+    foreach (bb_backup_list_all($backupDir) as $entry) {
+        if ($entry['name'] === $name) {
+            return $entry;
+        }
+    }
+    return null;
+}
+
+function bb_backup_delete_tree(string $path): bool
+{
+    if (!is_dir($path) || is_link($path)) {
+        return @unlink($path);
+    }
+    $items = @scandir($path);
+    if ($items === false) {
+        return false;
+    }
+    $ok = true;
+    foreach ($items as $item) {
+        if ($item === '.' || $item === '..') {
+            continue;
+        }
+        $child = $path . '/' . $item;
+        $removed = (is_dir($child) && !is_link($child)) ? bb_backup_delete_tree($child) : @unlink($child);
+        if (!$removed) {
+            $ok = false;
+        }
+    }
+    return $ok && @rmdir($path);
+}
+
+function bb_backup_delete_entry(string $backupDir, string $name): bool
+{
+    $entry = bb_backup_find($backupDir, $name);
+    if ($entry === null) {
+        return false;
+    }
+    $path = $entry['path'];
+    if ($entry['type'] === 'core') {
+        $manifest = $path . '.json';
+        if (is_file($manifest)) {
+            @unlink($manifest);
+        }
+        return bb_backup_delete_tree($path);
+    }
+    return @unlink($path);
+}
+
+/**
+ * Retention cleanup: keep the newest $keepCount complete backups per type and
+ * anything newer than $keepDays days; delete older entries.
+ *
+ * @return array{removed:array<int,string>,freed_bytes:int,kept:int}
+ */
+function bb_backup_prune(string $backupDir, int $keepCount = 5, int $keepDays = 30): array
+{
+    $entries = bb_backup_list_all($backupDir);
+    if ($entries === []) {
+        return ['removed' => [], 'freed_bytes' => 0, 'kept' => 0];
+    }
+    $keepCount = max(0, $keepCount);
+    $keepDays = max(0, $keepDays);
+    $cutoff = time() - ($keepDays * 86400);
+    $validSeen = ['core' => 0, 'database' => 0];
+    $toDelete = [];
+    $kept = 0;
+    foreach ($entries as $entry) {
+        $type = $entry['type'];
+        $isValid = !empty($entry['complete']);
+        $keep = false;
+        if ($isValid) {
+            if ($validSeen[$type] < $keepCount) {
+                $validSeen[$type]++;
+                $keep = true;
+            } elseif ($keepDays > 0 && (int)$entry['mtime'] >= $cutoff) {
+                $keep = true;
+            }
+        } else {
+            // Incomplete/empty artifacts are only kept briefly for inspection.
+            $keep = $keepDays > 0 && (int)$entry['mtime'] >= $cutoff;
+        }
+        if ($keep) {
+            $kept++;
+        } else {
+            $toDelete[] = $entry;
+        }
+    }
+    $removed = [];
+    $freed = 0;
+    foreach ($toDelete as $entry) {
+        $size = (int)$entry['size'];
+        if (bb_backup_delete_entry($backupDir, $entry['name'])) {
+            $removed[] = $entry['name'];
+            $freed += $size;
+        } else {
+            error_log('DatabaseBackup: could not prune ' . $entry['name']);
+        }
+    }
+    return ['removed' => $removed, 'freed_bytes' => $freed, 'kept' => $kept];
 }

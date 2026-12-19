@@ -112,6 +112,77 @@
 
     <div class="card shadow mb-4">
         <div class="card-header">
+            <h5 class="card-title mb-0"><i class="fas fa-database me-2"></i><?= t('backup_management') ?></h5>
+        </div>
+        <div class="card-body">
+            <?php if (!empty($backupMessage)): ?>
+                <div class="alert alert-success"><?= escape($backupMessage) ?></div>
+            <?php endif; ?>
+            <?php if (!empty($backupError)): ?>
+                <div class="alert alert-danger"><?= escape($backupError) ?></div>
+            <?php endif; ?>
+            <p class="mb-2">
+                <?= t('backup_usage', ['size' => number_format((int)($backupUsage['bytes'] ?? 0)), 'count' => (int)($backupUsage['count'] ?? 0)]) ?>
+                <span class="text-muted small">— <?= t('backup_retention_info', ['count' => (int)$backupRetentionCount, 'days' => (int)$backupRetentionDays]) ?></span>
+            </p>
+            <?php if (empty($backups)): ?>
+                <p class="text-muted mb-0"><?= t('no_backups') ?></p>
+            <?php else: ?>
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle">
+                        <thead>
+                            <tr>
+                                <th><?= t('backup_name') ?></th>
+                                <th><?= t('backup_type') ?></th>
+                                <th><?= t('backup_date') ?></th>
+                                <th><?= t('backup_size') ?></th>
+                                <th><?= t('backup_status') ?></th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($backups as $backup): ?>
+                                <tr>
+                                    <td><code><?= escape($backup['name']) ?></code></td>
+                                    <td><?= $backup['type'] === 'core' ? t('type_core') : t('type_database') ?></td>
+                                    <td><?= escape(date('Y-m-d H:i:s', (int)$backup['mtime'])) ?></td>
+                                    <td><?= number_format((int)$backup['size']) ?> B</td>
+                                    <td>
+                                        <?php if (!empty($backup['complete'])): ?>
+                                            <span class="badge bg-success"><?= t('backup_complete') ?></span>
+                                        <?php else: ?>
+                                            <span class="badge bg-warning text-dark"><?= t('backup_incomplete') ?></span>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td class="text-nowrap">
+                                        <a class="btn btn-sm btn-outline-primary" href="<?= url('admin_backup_download', ['file' => $backup['name']]) ?>">
+                                            <i class="fas fa-download me-1"></i><?= t('backup_download') ?>
+                                        </a>
+                                        <form method="POST" action="<?= url('admin_diagnostics') ?>" class="d-inline">
+                                            <?= csrf_field() ?>
+                                            <input type="hidden" name="backup_name" value="<?= escape($backup['name']) ?>">
+                                            <button type="submit" name="delete_backup" value="1" class="btn btn-sm btn-outline-danger" data-confirm="<?= t('delete_confirm') ?>">
+                                                <i class="fas fa-trash me-1"></i><?= t('backup_delete') ?>
+                                            </button>
+                                        </form>
+                                    </td>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+                <form method="POST" action="<?= url('admin_diagnostics') ?>" class="mt-2">
+                    <?= csrf_field() ?>
+                    <button type="submit" name="prune_backups" value="1" class="btn btn-outline-warning btn-sm" data-confirm="<?= t('delete_confirm') ?>">
+                        <i class="fas fa-broom me-1"></i><?= t('backup_prune') ?>
+                    </button>
+                </form>
+            <?php endif; ?>
+        </div>
+    </div>
+
+    <div class="card shadow mb-4">
+        <div class="card-header">
             <h5 class="card-title mb-0"><i class="fas fa-clipboard-list me-2"></i><?= t('recommendations') ?></h5>
         </div>
         <div class="card-body">
