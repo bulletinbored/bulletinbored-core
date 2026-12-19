@@ -124,6 +124,12 @@
                 <?php else: ?>
                     <p><?= t('two_factor_setup_desc') ?></p>
                     <?php if (!empty($totpSetupSecret)): ?>
+                        <?php if (!empty($totpProvisioningUri)): ?>
+                            <div class="mb-3">
+                                <div id="totpQr" class="d-inline-block p-2 bg-white border rounded" data-uri="<?= escape($totpProvisioningUri) ?>"></div>
+                                <div class="form-text"><?= t('two_factor_qr_hint') ?></div>
+                            </div>
+                        <?php endif; ?>
                         <p class="mb-1"><strong><?= t('two_factor_secret') ?>:</strong> <code><?= escape($totpSetupSecret) ?></code></p>
                         <p class="small text-muted text-break"><?= escape($totpProvisioningUri ?? '') ?></p>
                     <?php endif; ?>
@@ -144,4 +150,26 @@
             </section>
         </div>
     </div>
+<?php if (empty($totpEnabled) && !empty($totpProvisioningUri)): ?>
+<script src="<?= base_url() ?>/assets/vendor/qrcode.js" nonce="<?= htmlspecialchars(csp_nonce(), ENT_QUOTES, 'UTF-8') ?>"></script>
+<script nonce="<?= htmlspecialchars(csp_nonce(), ENT_QUOTES, 'UTF-8') ?>">
+(function () {
+    var el = document.getElementById('totpQr');
+    if (!el || typeof qrcode !== 'function') {
+        return;
+    }
+    var qr = qrcode(0, 'M');
+    qr.addData(el.getAttribute('data-uri') || '');
+    qr.make();
+    el.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2 });
+    var svg = el.querySelector('svg');
+    if (svg) {
+        svg.setAttribute('role', 'img');
+        svg.setAttribute('aria-label', <?= json_encode(t('two_factor_qr_alt'), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>);
+        svg.style.maxWidth = '200px';
+        svg.style.height = 'auto';
+    }
+})();
+</script>
+<?php endif; ?>
 <?php render_footer(); ?>

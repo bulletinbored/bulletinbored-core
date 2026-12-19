@@ -28,6 +28,50 @@ function handle_users_action(string $action, string $method): \Bulletin\Response
     }
 }
 
+function bb_login_clear_pending_2fa(): void
+{
+    unset($_SESSION['login_2fa_user_id'], $_SESSION['login_2fa_expires']);
+}
+
+function bb_login_pending_2fa_valid(): bool
+{
+    $userId = (int)($_SESSION['login_2fa_user_id'] ?? 0);
+    $expires = (int)($_SESSION['login_2fa_expires'] ?? 0);
+    if ($userId <= 0 || $expires < time()) {
+        bb_login_clear_pending_2fa();
+        return false;
+    }
+    return true;
+}
+
+function bb_login_complete(PDO $pdo, array $user, $pluginManager): \Bulletin\Response
+{
+    bb_login_clear_pending_2fa();
+    $_SESSION['user_id'] = $user['id'];
+    $_SESSION['user_role'] = $user['role'];
+    $_SESSION['username'] = $user['username'];
+    $_SESSION['email'] = $user['email'] ?? '';
+    $_SESSION['avatar'] = $user['avatar'] ?? '';
+    $_SESSION['user_status'] = $user['status'];
+    $_SESSION['user_suspension_time'] = $user['suspension_time'] ?? 0;
+    $_SESSION['session_version'] = (int)($user['session_version'] ?? 1);
+    session_regenerate_id(true);
+    if ($user['status'] === 'suspended' && !empty($user['suspension_time']) && time() >= $user['suspension_time']) {
+        $pdo->prepare("UPDATE users SET status = 'active', suspension_time = 0, session_version = COALESCE(session_version, 0) + 1 WHERE id = ?")
+            ->execute([$user['id']]);
+        $versionStmt = $pdo->prepare("SELECT session_version FROM users WHERE id = ?");
+        $versionStmt->execute([$user['id']]);
+        $_SESSION['session_version'] = (int)$versionStmt->fetchColumn();
+        $_SESSION['user_status'] = 'active';
+        $_SESSION['user_suspension_time'] = 0;
+    }
+    if (isset($pluginManager)) {
+        $pluginManager->runHook('auth_after_login', $user['id'], $user);
+    }
+    session_write_close();
+    return redirect(url('home'));
+}
+
 function handle_login(string $method): \Bulletin\Response|bool
 {
     $pdo = App::getInstance()->pdo; $pluginManager = App::getInstance()->pluginManager;
@@ -36,14 +80,104 @@ function handle_login(string $method): \Bulletin\Response|bool
     }
 
     $error = '';
+    $loginStep = 'credentials';
+
+    if ($method === 'GET') {
+        $hadPending = isset($_SESSION['login_2fa_user_id']);
+        if (bb_login_pending_2fa_valid()) {
+            $loginStep = 'totp';
+        } elseif ($hadPending) {
+            $error = t('login_session_expired');
+        }
+    }
 
     if ($method === 'POST') {
         if (!csrf_validate_request()) {
             $error = t('csrf_invalid');
             log_security_event('csrf_fail', ['action' => 'login']);
+            if (bb_login_pending_2fa_valid()) {
+                $loginStep = 'totp';
+            }
             include __DIR__ . '/../../views/login.php';
             return true;
         }
+
+        $submittedStep = (string)($_POST['login_step'] ?? '');
+
+        if ($submittedStep === 'cancel') {
+            bb_login_clear_pending_2fa();
+            return redirect(url('login'));
+        }
+
+        if ($submittedStep === 'totp') {
+            $loginStep = 'totp';
+            if (!bb_login_pending_2fa_valid()) {
+                $error = t('login_session_expired');
+                $loginStep = 'credentials';
+                include __DIR__ . '/../../views/login.php';
+                return true;
+            }
+
+            $stmt = $pdo->prepare("SELECT * FROM users WHERE id = ?");
+            $stmt->execute([(int)$_SESSION['login_2fa_user_id']]);
+            $user = $stmt->fetch();
+            if (!$user) {
+                bb_login_clear_pending_2fa();
+                $error = t('login_session_expired');
+                $loginStep = 'credentials';
+                include __DIR__ . '/../../views/login.php';
+                return true;
+            }
+
+            $username = (string)$user['username'];
+            $normalizedUsername = strtolower(trim($username));
+            $accountKey = $normalizedUsername !== '' ? $normalizedUsername : 'empty';
+            $rlKey = rate_limit_client_ip() . '|' . $normalizedUsername;
+            if (!rate_limit('login_totp', 5, 900, $rlKey)
+                || !rate_limit('login_totp_account', 10, 900, $accountKey)) {
+                $error = t('too_many_login_attempts');
+                include __DIR__ . '/../../views/login.php';
+                return true;
+            }
+
+            if ($user['status'] === 'banned') {
+                bb_login_clear_pending_2fa();
+                $error = 'user_banned';
+                $loginStep = 'credentials';
+            } elseif ($user['status'] === 'suspended' && !empty($user['suspension_time']) && time() < $user['suspension_time']) {
+                bb_login_clear_pending_2fa();
+                $error = 'user_suspended';
+                $loginStep = 'credentials';
+            } elseif (empty($user['email_verified'])) {
+                bb_login_clear_pending_2fa();
+                $error = 'email_not_verified';
+                $loginStep = 'credentials';
+            } elseif (empty($user['totp_enabled'])) {
+                bb_login_clear_pending_2fa();
+                $error = t('login_session_expired');
+                $loginStep = 'credentials';
+            } elseif (empty($user['totp_secret'])) {
+                bb_login_clear_pending_2fa();
+                $error = 'totp_configuration_error';
+                $loginStep = 'credentials';
+                log_security_event('login_totp_misconfigured', ['username' => $username]);
+            } else {
+                $totpCode = trim((string)($_POST['totp_code'] ?? ''));
+                $secondFactor = bb_verify_second_factor($pdo, $user, $totpCode);
+                if (empty($secondFactor['ok'])) {
+                    $error = (string)($secondFactor['error'] ?? 'totp_invalid');
+                    log_security_event('login_totp_failed', ['username' => $username, 'reason' => $error]);
+                    include __DIR__ . '/../../views/login.php';
+                    return true;
+                }
+                return bb_login_complete($pdo, $user, $pluginManager);
+            }
+
+            include __DIR__ . '/../../views/login.php';
+            return true;
+        }
+
+        bb_login_clear_pending_2fa();
 
         $normalizedUsername = strtolower(trim((string)($_POST['username'] ?? '')));
         $accountKey = $normalizedUsername !== '' ? $normalizedUsername : 'empty';
@@ -101,70 +235,13 @@ function handle_login(string $method): \Bulletin\Response|bool
                     $error = 'totp_configuration_error';
                     log_security_event('login_totp_misconfigured', ['username' => $username]);
                 } else {
-                    $totpCode = trim((string)($_POST['totp_code'] ?? ''));
-                    $secondFactor = bb_verify_second_factor($pdo, $user, $totpCode);
-                    if (empty($secondFactor['ok'])) {
-                        $error = (string)($secondFactor['error'] ?? 'totp_invalid');
-                        log_security_event('login_totp_failed', ['username' => $username, 'reason' => $error]);
-                    }
-                }
-                if ($error === '') {
-                    // 2FA succeeded: continue with the normal login below.
-                    $_SESSION['user_id'] = $user['id'];
-                    $_SESSION['user_role'] = $user['role'];
-                    $_SESSION['username'] = $user['username'];
-                    $_SESSION['email'] = $user['email'] ?? '';
-                    $_SESSION['avatar'] = $user['avatar'] ?? '';
-                    $_SESSION['user_status'] = $user['status'];
-                    $_SESSION['user_suspension_time'] = $user['suspension_time'] ?? 0;
-                    $_SESSION['session_version'] = (int)($user['session_version'] ?? 1);
+                    $_SESSION['login_2fa_user_id'] = (int)$user['id'];
+                    $_SESSION['login_2fa_expires'] = time() + 300;
                     session_regenerate_id(true);
-                    if ($user['status'] === 'suspended' && !empty($user['suspension_time']) && time() >= $user['suspension_time']) {
-                        $pdo->prepare("UPDATE users SET status = 'active', suspension_time = 0, session_version = COALESCE(session_version, 0) + 1 WHERE id = ?")
-                            ->execute([$user['id']]);
-                        $versionStmt = $pdo->prepare("SELECT session_version FROM users WHERE id = ?");
-                        $versionStmt->execute([$user['id']]);
-                        $_SESSION['session_version'] = (int)$versionStmt->fetchColumn();
-                        $_SESSION['user_status'] = 'active';
-                        $_SESSION['user_suspension_time'] = 0;
-                    }
-                    if (isset($pluginManager)) {
-                        $pluginManager->runHook('auth_after_login', $user['id'], $user);
-                    }
-                    session_write_close();
-                    return redirect(url('home'));
+                    return redirect(url('login'));
                 }
-                include __DIR__ . '/../../views/login.php';
-                return true;
             } else {
-                $_SESSION['user_id'] = $user['id'];
-                $_SESSION['user_role'] = $user['role'];
-                $_SESSION['username'] = $user['username'];
-                $_SESSION['email'] = $user['email'] ?? '';
-                $_SESSION['avatar'] = $user['avatar'] ?? '';
-                $_SESSION['user_status'] = $user['status'];
-                $_SESSION['user_suspension_time'] = $user['suspension_time'] ?? 0;
-                $_SESSION['session_version'] = (int)($user['session_version'] ?? 1);
-                session_regenerate_id(true);
-                if ($user['status'] === 'suspended' && !empty($user['suspension_time']) && time() >= $user['suspension_time']) {
-                    // A status change invalidates sessions, like every other
-                    // one; the version stored above is refreshed right after so
-                    // the login that triggered it is not lost.
-                    $pdo->prepare("UPDATE users SET status = 'active', suspension_time = 0, session_version = COALESCE(session_version, 0) + 1 WHERE id = ?")
-                        ->execute([$user['id']]);
-                    $versionStmt = $pdo->prepare("SELECT session_version FROM users WHERE id = ?");
-                    $versionStmt->execute([$user['id']]);
-                    $_SESSION['session_version'] = (int)$versionStmt->fetchColumn();
-                    $_SESSION['user_status'] = 'active';
-                    $_SESSION['user_suspension_time'] = 0;
-                }
-
-                if (isset($pluginManager)) {
-                    $pluginManager->runHook('auth_after_login', $user['id'], $user);
-                }
-
-                session_write_close();
-                return redirect(url('home'));
+                return bb_login_complete($pdo, $user, $pluginManager);
             }
         } else {
             $error = t('invalid_credentials');
