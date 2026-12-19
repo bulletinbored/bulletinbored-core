@@ -507,3 +507,23 @@ function bb_bump_sessions_keep_current(PDO $pdo, int $userId): void
     $_SESSION['session_version'] = (int)$stmt->fetchColumn();
     $GLOBALS['__bb_auth_cache'] = null;
 }
+
+
+/**
+ * Whether the current session holds a permission (fails closed).
+ */
+function bb_user_can(string $permission): bool
+{
+    if (!is_logged_in()) {
+        return false;
+    }
+    $userId = (int)($_SESSION['user_id'] ?? 0);
+    if ($userId <= 0) {
+        return false;
+    }
+    $authz = App::getInstance()->authz;
+    if ($authz === null) {
+        return ($_SESSION['user_role'] ?? '') === 'admin';
+    }
+    return $authz->can($userId, $permission);
+}

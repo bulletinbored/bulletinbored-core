@@ -5,7 +5,11 @@ require_once __DIR__ . '/../../../lib/DatabaseBackup.php';
 function handle_admin_diagnostics_get(): \Bulletin\Response|bool
 {
     global $config, $pdo;
-    bb_require_permission('settings.manage');
+    $canSettings = bb_user_can('settings.manage');
+    $canBackups = bb_user_can('backups.manage');
+    if (!$canSettings && !$canBackups) {
+        throw new \Bulletin\ForbiddenException('Not authorized');
+    }
 
     $cleanupMessage = '';
     $cleanupRemoved = null;
@@ -25,12 +29,18 @@ function handle_admin_diagnostics_get(): \Bulletin\Response|bool
                 throw new \Bulletin\TooManyRequestsException('You are performing backup/cleanup actions too fast. Please try again later.');
             }
             if ($postAction === 'cleanup_uploads') {
+                if (!$canSettings) {
+                    throw new \Bulletin\ForbiddenException('Not authorized');
+                }
                 if ($pdo instanceof PDO) {
                     $cleanupRemoved = bb_cleanup_orphan_uploads($pdo);
                     $cleanupMessage = t('orphan_uploads_cleaned') . ': ' . $cleanupRemoved;
                     log_admin_action('uploads_cleanup', ['removed' => $cleanupRemoved]);
                 }
             } elseif ($postAction === 'delete_backup') {
+                if (!$canBackups) {
+                    throw new \Bulletin\ForbiddenException('Not authorized');
+                }
                 $backupName = trim((string)($_POST['backup_name'] ?? ''));
                 if ($backupName !== '' && bb_backup_delete_entry($backupsDir, $backupName)) {
                     $backupMessage = t('backup_deleted') . ': ' . basename($backupName);
@@ -39,6 +49,9 @@ function handle_admin_diagnostics_get(): \Bulletin\Response|bool
                     $backupError = t('backup_delete_failed');
                 }
             } elseif ($postAction === 'prune_backups') {
+                if (!$canBackups) {
+                    throw new \Bulletin\ForbiddenException('Not authorized');
+                }
                 $keepCount = (int)($config['backup_retention_count'] ?? 5);
                 $keepDays = (int)($config['backup_retention_days'] ?? 30);
                 $pruned = bb_backup_prune($backupsDir, $keepCount, $keepDays);
@@ -133,7 +146,7 @@ function handle_admin_diagnostics_get(): \Bulletin\Response|bool
 
 function handle_admin_backup_download(): \Bulletin\Response|bool
 {
-    bb_require_permission('settings.manage');
+    bb_require_permission('backups.manage');
     $backupsDir = bb_backup_default_dir();
     $entry = bb_backup_find($backupsDir, (string)($_GET['file'] ?? ''));
     if ($entry === null) {
@@ -146,7 +159,12 @@ function handle_admin_backup_download(): \Bulletin\Response|bool
         if (!class_exists('ZipArchive')) {
             throw new \Bulletin\NotFoundException('ZIP extension required to download core backups');
         }
-        $tmpZip = tempnam(sys_get_temp_dir(), 'bbbackup') . '.zip';
+        $tmpBase = tempnam(sys_get_temp_dir(), 'bbbackup');
+        if ($tmpBase === false) {
+            throw new \Bulletin\NotFoundException('Could not allocate temporary archive');
+        }
+        @unlink($tmpBase);
+        $tmpZip = $tmpBase . '.zip';
         $zip = new ZipArchive();
         if ($zip->open($tmpZip, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
             @unlink($tmpZip);
@@ -156,13 +174,20 @@ function handle_admin_backup_download(): \Bulletin\Response|bool
         $it = new RecursiveIteratorIterator(
             new RecursiveDirectoryIterator($filePath, FilesystemIterator::SKIP_DOTS)
         );
+        $added = true;
         foreach ($it as $file) {
             if ($file->isFile() && !$file->isLink()) {
                 $relative = str_replace('\\', '/', substr($file->getPathname(), $baseLen));
-                $zip->addFile($file->getPathname(), $relative);
+                if (!$zip->addFile($file->getPathname(), $relative)) {
+                    $added = false;
+                    break;
+                }
             }
         }
-        $zip->close();
+        if (!$added || !$zip->close()) {
+            @unlink($tmpZip);
+            throw new \Bulletin\NotFoundException('Could not package core backup');
+        }
         $filePath = $tmpZip;
         $downloadName = $entry['name'] . '.zip';
         $isZip = true;

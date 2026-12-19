@@ -46,9 +46,10 @@ class UpdateManager
             $this->allowPrerelease = !empty($appConfig['allow_prerelease_updates']);
         }
         $maxCoreBackups = max(1, (int)($appConfig['backup_retention_count'] ?? 5));
+        $coreRetentionDays = max(0, (int)($appConfig['backup_retention_days'] ?? 30));
         // Injectable so the failure paths (disk full, permission denied) can be
         // exercised without filling a filesystem.
-        $this->backup = $backup ?? new UpdateBackup($dataDir, $this->rootDir, $maxCoreBackups);
+        $this->backup = $backup ?? new UpdateBackup($dataDir, $this->rootDir, $maxCoreBackups, $coreRetentionDays);
     }
 
     /**

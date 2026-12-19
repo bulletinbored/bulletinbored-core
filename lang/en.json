@@ -598,5 +598,6 @@
     "backup_delete_failed": "Could not delete backup",
     "no_backups": "No backups found.",
     "type_core": "Core",
-    "type_database": "Database"
+    "type_database": "Database",
+    "can_manage_backups": "Manage backups"
 }

@@ -28,7 +28,7 @@ function bb_default_role_permissions(): array
             'posts.delete', 'posts.edit',
             'users.ban', 'users.create', 'users.delete', 'users.edit',
             'roles.manage', 'categories.manage', 'settings.manage',
-            'plugins.manage', 'themes.manage', 'langs.manage',
+            'plugins.manage', 'themes.manage', 'langs.manage', 'backups.manage',
         ],
         'moderator' => [
             'moderation.manage',
@@ -79,6 +79,7 @@ function bb_all_permissions(): array
         'plugins.manage' => 'can_manage_plugins',
         'themes.manage' => 'can_manage_themes',
         'langs.manage' => 'can_manage_langs',
+        'backups.manage' => 'can_manage_backups',
         'moderation.manage' => 'can_access_admin',
     ];
 }

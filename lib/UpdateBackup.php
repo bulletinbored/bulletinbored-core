@@ -27,12 +27,14 @@ class UpdateBackup
     private string $backupDir;
     private string $rootDir;
     private int $maxBackups;
+    private int $retentionDays;
 
-    public function __construct(string $dataDir, string $rootDir, int $maxBackups = 3)
+    public function __construct(string $dataDir, string $rootDir, int $maxBackups = 3, int $retentionDays = 0)
     {
         $this->backupDir = rtrim($dataDir, '/') . '/backups';
         $this->rootDir = rtrim($rootDir, '/');
-        $this->maxBackups = $maxBackups;
+        $this->maxBackups = max(1, $maxBackups);
+        $this->retentionDays = max(0, $retentionDays);
     }
 
     /**
@@ -367,17 +369,27 @@ class UpdateBackup
     private function pruneOldBackups(): void
     {
         $backups = glob($this->backupDir . '/core_*', GLOB_ONLYDIR) ?: [];
-        if (count($backups) > $this->maxBackups) {
-            usort($backups, fn($a, $b) => (int)@filemtime($a) <=> (int)@filemtime($b));
-            $toDelete = array_slice($backups, 0, count($backups) - $this->maxBackups);
-            foreach ($toDelete as $old) {
-                if (!$this->deleteRecursive($old)) {
-                    // Not fatal: the backup simply stays until it can be
-                    // removed. Report it so the disk does not fill up silently.
-                    error_log('UpdateBackup: could not prune old backup ' . $old);
-                }
-                @unlink($this->manifestPath($old));
+        if (count($backups) <= $this->maxBackups) {
+            return;
+        }
+        // Newest first: keep the newest maxBackups entries and any entry newer
+        // than retentionDays, mirroring bb_backup_prune() used by the admin
+        // backup manager so both policies agree.
+        usort($backups, fn($a, $b) => ((int)@filemtime($b) <=> (int)@filemtime($a)) ?: strcmp(basename($b), basename($a)));
+        $cutoff = $this->retentionDays > 0 ? time() - ($this->retentionDays * 86400) : null;
+        foreach ($backups as $index => $old) {
+            if ($index < $this->maxBackups) {
+                continue;
             }
+            if ($cutoff !== null && (int)@filemtime($old) >= $cutoff) {
+                continue;
+            }
+            if (!$this->deleteRecursive($old)) {
+                // Not fatal: the backup simply stays until it can be
+                // removed. Report it so the disk does not fill up silently.
+                error_log('UpdateBackup: could not prune old backup ' . $old);
+            }
+            @unlink($this->manifestPath($old));
         }
     }
 

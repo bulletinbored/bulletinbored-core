@@ -298,7 +298,11 @@ function bb_backup_database_mysql(PDO $pdo, string $backupDir, string $prefix, a
                 foreach ($colStmt->fetchAll(PDO::FETCH_ASSOC) as $colRow) {
                     $extra = strtoupper((string)($colRow['EXTRA'] ?? ''));
                     $generation = trim((string)($colRow['GENERATION_EXPRESSION'] ?? ''));
-                    if (str_contains($extra, 'GENERATED') || $generation !== '') {
+                    // Only real generated columns (VIRTUAL/STORED GENERATED)
+                    // must be excluded; DEFAULT_GENERATED is a default-value
+                    // expression (e.g. DEFAULT CURRENT_TIMESTAMP) and must be
+                    // exported to preserve historical dates.
+                    if (str_contains($extra, 'VIRTUAL GENERATED') || str_contains($extra, 'STORED GENERATED') || $generation !== '') {
                         continue;
                     }
                     $writeColumns[] = (string)$colRow['COLUMN_NAME'];

@@ -427,6 +427,19 @@ function test_regression_misc_security_and_helpers(): Test
     $app->config['safe_mode'] = false;
     $t->assertFalse('Safe mode disabled by default', bb_plugin_safe_mode_enabled($pdo));
 
+    // Dedicated backups.manage permission is separate from settings.manage.
+    $t->assert('Default admin role includes backups.manage', in_array('backups.manage', bb_default_role_permissions()['admin'], true));
+    $t->assert('Role editor exposes backups.manage', array_key_exists('backups.manage', bb_all_permissions()));
+    $pdo->prepare("INSERT INTO roles (name, permissions) VALUES (?, ?)")->execute(['backup_viewer', json_encode(['admin.access', 'settings.manage'])]);
+    $backupViewer = regression_user($pdo, 'backup_viewer_user', 'backup_viewer');
+    $_SESSION = ['user_id' => $backupViewer, 'user_role' => 'backup_viewer', 'session_version' => 1];
+    $app->authz = new AuthZ($pdo);
+    $t->assertFalse('Role without backups.manage cannot manage backups', bb_user_can('backups.manage'));
+    $t->assertTrue('Same role still has settings.manage', bb_user_can('settings.manage'));
+    $pdo->prepare("UPDATE roles SET permissions = ? WHERE name = ?")->execute([json_encode(['admin.access', 'settings.manage', 'backups.manage']), 'backup_viewer']);
+    $app->authz = new AuthZ($pdo);
+    $t->assertTrue('Granting backups.manage separates backup access', bb_user_can('backups.manage'));
+
     App::reset();
     return $t;
 }
@@ -1102,6 +1115,8 @@ function test_regression_mysql_backup_restore_integration(): Test
         $src->exec("INSERT INTO items (name) VALUES ('alpha'), ('beta')");
         $src->exec("CREATE TABLE calc (id INT AUTO_INCREMENT PRIMARY KEY, base INT NOT NULL, doubled INT GENERATED ALWAYS AS (base * 2) STORED) ENGINE=InnoDB");
         $src->exec("INSERT INTO calc (base) VALUES (21)");
+        $src->exec("CREATE TABLE dates (id INT AUTO_INCREMENT PRIMARY KEY, label VARCHAR(50), created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB");
+        $src->prepare("INSERT INTO dates (label, created_at, updated_at) VALUES (?, ?, ?)")->execute(['historic', '2020-01-02 03:04:05', '2020-01-02 03:04:05']);
         // Deliberately reverse alphabetical order for dependent views.
         $src->exec("CREATE VIEW z_base_view AS SELECT id, name FROM items");
         $src->exec("CREATE VIEW a_dep_view AS SELECT id, name FROM z_base_view");
@@ -1122,6 +1137,9 @@ function test_regression_mysql_backup_restore_integration(): Test
             $t->assertEquals('Restored rows match', 2, (int)$dst->query('SELECT COUNT(*) FROM items')->fetchColumn());
             $t->assertEquals('Restored dependent view works', 2, (int)$dst->query('SELECT COUNT(*) FROM a_dep_view')->fetchColumn());
             $t->assertEquals('Generated column table restored', 42, (int)$dst->query('SELECT doubled FROM calc LIMIT 1')->fetchColumn());
+            $hist = $dst->query("SELECT created_at, updated_at FROM dates WHERE label = 'historic'")->fetch(PDO::FETCH_ASSOC);
+            $t->assertEquals('Historical created_at preserved (DEFAULT_GENERATED exported)', '2020-01-02 03:04:05', $hist['created_at'] ?? null);
+            $t->assertEquals('Historical updated_at preserved', '2020-01-02 03:04:05', $hist['updated_at'] ?? null);
             $dst->exec("INSERT INTO items (name) VALUES ('gamma')");
             $updated = (int)$dst->query("SELECT updated FROM items WHERE name = 'gamma'")->fetchColumn();
             $t->assertEquals('Restored trigger works', 1, $updated);

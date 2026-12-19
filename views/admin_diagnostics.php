@@ -86,6 +86,7 @@
         </div>
     </div>
 
+    <?php if (!empty($canSettings)): ?>
     <div class="card shadow mb-4">
         <div class="card-header">
             <h5 class="card-title mb-0"><i class="fas fa-paperclip me-2"></i><?= t('orphan_uploads') ?></h5>
@@ -110,6 +111,8 @@
         </div>
     </div>
 
+    <?php endif; ?>
+    <?php if (!empty($canBackups)): ?>
     <div class="card shadow mb-4">
         <div class="card-header">
             <h5 class="card-title mb-0"><i class="fas fa-database me-2"></i><?= t('backup_management') ?></h5>
@@ -181,6 +184,7 @@
         </div>
     </div>
 
+    <?php endif; ?>
     <div class="card shadow mb-4">
         <div class="card-header">
             <h5 class="card-title mb-0"><i class="fas fa-clipboard-list me-2"></i><?= t('recommendations') ?></h5>
