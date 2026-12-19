@@ -803,6 +803,7 @@ class UpdateManager
             $root = $this->rootDir;
 
             try {
+                $this->stripPreservedPackageEntries($sourceDir);
                 $this->backup->copyRecursive($sourceDir, $root);
             } catch (\Throwable $e) {
                 // The files may be half copied (full disk, permissions): put the
@@ -908,9 +909,41 @@ class UpdateManager
      * nested inside the installation root (e.g. bulletinbored-core-1.0.0/).
      * Move its contents one level up and remove the wrapper directory.
      */
+    /**
+     * Remove installation-owned state files from an extracted package so a
+     * core update cannot reset them (the active theme in data/themes.json,
+     * extension state, language metadata, config and user directories).
+     */
+    private function stripPreservedPackageEntries(string $packageDir): void
+    {
+        $stateFiles = array_fill_keys(UpdateBackup::PACKAGE_STATE_FILES, true);
+        $userDirs = array_fill_keys(UpdateBackup::PACKAGE_USER_DIRS, true);
+
+        foreach ($this->backup->listEntries($packageDir) as $entry) {
+            $base = basename($entry);
+            if (isset($userDirs[$base])) {
+                $this->backup->deleteRecursive($entry);
+                continue;
+            }
+            if ($base === 'data' && is_dir($entry) && !is_link($entry)) {
+                foreach ($this->backup->listEntries($entry) as $dataEntry) {
+                    if (isset($stateFiles['data/' . basename($dataEntry)])) {
+                        $this->backup->deleteRecursive($dataEntry);
+                    }
+                }
+                continue;
+            }
+            if (isset($stateFiles[$base])) {
+                $this->backup->deleteRecursive($entry);
+            }
+        }
+    }
+
     private function flattenNestedCoreDir(string $root): void
     {
         foreach (glob($root . '/bulletinbored-core-*', GLOB_ONLYDIR) ?: [] as $nested) {
+            // User-owned state must survive the nested-wrapper flatten too.
+            $this->stripPreservedPackageEntries($nested);
             // listEntries(), not glob(): glob('*') skips dotfiles, so a nested
             // package would lose .htaccess while the wrapper directory (and
             // whatever it still contains) was deleted.

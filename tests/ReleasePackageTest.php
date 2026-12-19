@@ -107,6 +107,7 @@ function test_release_package_contents(): Test
             'backups' => '#^data/backups/#',
             'migration lock' => '#^data/\.migration_lock$#',
             'telemetry runtime state' => '#^data/telemetry\.json$#',
+            'active theme manifest (runtime state)' => '#^data/themes\.json$#',
             'editor screenshot' => '#^editor\.png$#',
             'user ini' => '#^\.user\.ini$#',
             'uploaded files' => '#^uploads/(?!\.htaccess)#',

@@ -24,6 +24,31 @@ class UpdateBackup
     /** Top-level paths that belong to the installation, never to a core update. */
     private const PRESERVED = ['data', 'plugins', 'themes', 'uploads', 'vendor', 'config.json', 'config.php'];
 
+    /**
+     * Runtime state files shipped in a package that must never overwrite the
+     * installed copy during a core update. The theme manifest holds the active
+     * theme, language metadata tracks installed language updates, and the
+     * remaining files hold extension state/database data.
+     */
+    public const PACKAGE_STATE_FILES = [
+        'config.json',
+        'config.php',
+        'data/themes.json',
+        'data/plugins.json',
+        'data/installed.json',
+        'data/updates.json',
+        'data/lang-meta.json',
+        'data/database.sqlite',
+        'data/telemetry.json',
+        'data/update-cache.json',
+        'data/email_queue_state.json',
+        'data/.config.lock',
+        'data/.migration_lock',
+    ];
+
+    /** User-owned directories that a core package must never overwrite. */
+    public const PACKAGE_USER_DIRS = ['plugins', 'uploads', 'vendor'];
+
     private string $backupDir;
     private string $rootDir;
     private int $maxBackups;

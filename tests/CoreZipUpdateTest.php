@@ -165,6 +165,60 @@ function test_core_zip_update_flattens_nested_directory(): Test
     return $t;
 }
 
+function test_core_zip_update_preserves_theme_and_runtime_state(): Test
+{
+    $t = new Test('Core update - active theme and runtime state are preserved');
+
+    if (!class_exists('ZipArchive')) {
+        $t->assert('Skipped: ZipArchive extension not available', true);
+        return $t;
+    }
+
+    $root = core_zip_root('0.9.8');
+    @mkdir($root . '/themes/mytheme', 0755, true);
+    file_put_contents($root . '/themes/mytheme/style.css', 'body{color:red}');
+    $themesJson = json_encode(['active' => 'mytheme', 'mytheme' => ['name' => 'mytheme']]);
+    $langMetaJson = json_encode(['it' => ['sha' => 'custom-sha', 'updated' => '2026-01-01T00:00:00+00:00']]);
+    file_put_contents($root . '/data/themes.json', $themesJson);
+    file_put_contents($root . '/data/lang-meta.json', $langMetaJson);
+    file_put_contents($root . '/data/plugins.json', json_encode(['hellobored' => ['version' => '1.0.0']]));
+    @mkdir($root . '/uploads', 0755, true);
+    file_put_contents($root . '/uploads/avatar.txt', 'user file');
+    @mkdir($root . '/plugins/custom', 0755, true);
+    file_put_contents($root . '/plugins/custom/plugin.php', '<?php // custom');
+
+    $zipPath = core_zip_build([
+        'index.php' => "<?php // new core 1.0.0\n",
+        'VERSION' => '1.0.0',
+        'data/themes.json' => json_encode(['active' => 'freshbored']),
+        'data/lang-meta.json' => json_encode([]),
+        'data/plugins.json' => json_encode([]),
+        'data/.htaccess' => "# new data htaccess\n",
+        'uploads/.htaccess' => "# package uploads\n",
+        'plugins/bundled/plugin.php' => "<?php // package plugin\n",
+    ]);
+
+    $manager = new UpdateManager($root . '/data/update_manifest.json', null, null, null, $root);
+
+    try {
+        $t->assertTrue('applyUpdate() succeeded', $manager->applyUpdate('core', 'core', $zipPath));
+        $t->assertEquals('Active custom theme preserved', 'mytheme', json_decode((string)file_get_contents($root . '/data/themes.json'), true)['active'] ?? null);
+        $t->assertEquals('Language metadata preserved', $langMetaJson, file_get_contents($root . '/data/lang-meta.json'));
+        $t->assertEquals('Plugin manifest preserved', json_encode(['hellobored' => ['version' => '1.0.0']]), file_get_contents($root . '/data/plugins.json'));
+        $t->assertEquals('Uploaded file preserved', 'user file', file_get_contents($root . '/uploads/avatar.txt'));
+        $t->assertFalse('Package did not add its plugin directory', is_dir($root . '/plugins/bundled'));
+        $t->assertTrue('Custom plugin preserved', is_file($root . '/plugins/custom/plugin.php'));
+        $t->assertEquals('Non-state data file still updated', "# new data htaccess\n", file_get_contents($root . '/data/.htaccess'));
+    } finally {
+        core_zip_cleanup($root);
+        if ($zipPath !== '') {
+            @unlink($zipPath);
+        }
+    }
+
+    return $t;
+}
+
 function test_core_zip_update_rejects_invalid_package(): Test
 {
     $t = new Test('Core update - invalid ZIP leaves installation untouched');
@@ -338,6 +392,7 @@ register_tests(
     'test_core_zip_update_recovers_from_disk_full',
     'test_core_zip_update_finalizes_like_remote_update',
     'test_core_zip_update_flattens_nested_directory',
+    'test_core_zip_update_preserves_theme_and_runtime_state',
     'test_core_zip_update_rejects_invalid_package',
     'test_core_zip_update_reports_metadata_failure',
     'test_set_version_reports_write_failure'

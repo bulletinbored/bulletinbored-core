@@ -57,7 +57,6 @@ const RELEASE_EXTRA_FILES = [
     'data/.htaccess',
     'data/catalog.json',
     'data/lang-meta.json',
-    'data/themes.json',
     'lang/en.json',
     'uploads/.htaccess',
 ];
