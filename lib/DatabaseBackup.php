@@ -168,7 +168,7 @@ function bb_backup_database_mysql(PDO $pdo, string $backupDir, string $prefix): 
             throw new RuntimeException('connection already has an open transaction; cannot start a consistent snapshot');
         }
         try {
-            $pdo->exec('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            $pdo->exec('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ # bulletinbored snapshot isolation');
             $pdo->exec('START TRANSACTION WITH CONSISTENT SNAPSHOT');
             $startedTransaction = true;
         } catch (Throwable $e) {
