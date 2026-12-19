@@ -174,6 +174,7 @@ class PackageInstaller
     public function verifyInstalledFiles(string $targetDir): array
     {
         $pending = [];
+        $violations = [];
 
         $dirsToCheck = [];
         if (file_exists($targetDir . '/manifest.json')) {
@@ -223,6 +224,27 @@ class PackageInstaller
                     'extra' => array_values($extra),
                 ];
             }
+
+            // Optional cryptographic manifest: either {"checksums": {"file": "sha256"}}
+            // or {"files_sha256": {...}}. When present every declared payload
+            // file must match, so a tampered mirror or repository is rejected.
+            $checksums = $manifest['checksums'] ?? $manifest['files_sha256'] ?? null;
+            if (is_array($checksums)) {
+                foreach ($checksums as $relative => $hash) {
+                    $relative = ltrim(str_replace('\\', '/', (string)$relative), '/');
+                    if ($relative === 'manifest.json' || !is_string($hash) || !preg_match('/^[a-f0-9]{64}$/i', $hash)) {
+                        continue;
+                    }
+                    $file = $dir . '/' . $relative;
+                    if (!is_file($file) || !hash_equals(strtolower($hash), hash_file('sha256', $file))) {
+                        $violations[] = $relative;
+                    }
+                }
+            }
+        }
+
+        if (!empty($violations)) {
+            return ['success' => false, 'message' => 'Package checksum verification failed: ' . implode(', ', array_slice($violations, 0, 10))];
         }
 
         if (!empty($pending)) {
@@ -373,9 +395,29 @@ class PackageInstaller
         }
     }
 
+    public static function configFlagEnabled(mixed $value, bool $default = true): bool
+    {
+        if ($value === null) {
+            return $default;
+        }
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (is_int($value) || is_float($value)) {
+            return (int)$value !== 0;
+        }
+        if (is_string($value)) {
+            return !in_array(strtolower(trim($value)), ['', '0', 'false', 'off', 'no'], true);
+        }
+        return (bool)$value;
+    }
+
     private function verifyFilesEnabled(): bool
     {
         $config = App::getInstance()->config;
-        return !isset($config[$this->verifyConfigKey]) || $config[$this->verifyConfigKey] !== false;
+        if (!array_key_exists($this->verifyConfigKey, $config)) {
+            return true;
+        }
+        return self::configFlagEnabled($config[$this->verifyConfigKey], true);
     }
 }

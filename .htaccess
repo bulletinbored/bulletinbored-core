@@ -20,6 +20,11 @@
     # Block direct access to sensitive files (DB credentials, CLI, dev router)
     RewriteRule ^(?:config\.json|config\.php|bb\.php|router\.php)$ - [F,L]
 
+    # Internal application directories are never direct HTTP endpoints.
+    # api/install.php remains an explicit runtime endpoint.
+    RewriteRule ^(?:src|lib|migrations|views|tests|tools)(?:/|$) - [F,L]
+    RewriteRule ^(?:VERSION|CHANGELOG\.md|RELEASE-NOTES\.md|phpunit\.xml(?:\.dist)?|composer\.(?:json|lock))$ - [F,L]
+
     # If the request is for a real file or directory, serve it directly
     RewriteCond %{REQUEST_FILENAME} -f [OR]
     RewriteCond %{REQUEST_FILENAME} -d

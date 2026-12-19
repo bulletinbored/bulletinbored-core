@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/AtomicFile.php';
+
 require_once __DIR__ . '/PackageInstaller.php';
 
 class ThemeManager
@@ -51,7 +53,7 @@ class ThemeManager
             mkdir($dir, 0755, true);
         }
         $this->manifest['active'] = $this->activeTheme;
-        file_put_contents($this->manifestPath, json_encode($this->manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        AtomicFile::write($this->manifestPath, json_encode($this->manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
     }
 
     private function parseThemeManifest(string $themeDir, string $name): array
@@ -324,8 +326,12 @@ class ThemeManager
 
     private function verifyFilesEnabled(): bool
     {
-        global $config;
-        return !isset($config['theme_verify_files']) || $config['theme_verify_files'] !== false;
+        $config = App::getInstance()->config;
+        if (!array_key_exists('theme_verify_files', $config)) {
+            return true;
+        }
+        require_once __DIR__ . '/PackageInstaller.php';
+        return PackageInstaller::configFlagEnabled($config['theme_verify_files'], true);
     }
 
     private function detectThemeName(string $dir): ?string

@@ -7,11 +7,12 @@ $postPage    = (int)($postPage ?? 1);
 $perPage     = (int)($perPage ?? 15);
 $totalPages  = (int)($totalPages ?? 1);
 $isLogged    = function_exists('is_logged_in') && is_logged_in();
-$canModerate = $isLogged && in_array($_SESSION['user_role'] ?? 'user', ['admin', 'moderator'], true);
+$canModerate = $isLogged && ((function_exists('bb_can_moderate_categories') && bb_can_moderate_categories((int)($_SESSION['user_id'] ?? 0))) || in_array($_SESSION['user_role'] ?? 'user', ['admin', 'moderator'], true));
 $replyError = $_SESSION['reply_error'] ?? '';
 $replyContent = $_SESSION['reply_content'] ?? '';
 unset($_SESSION['reply_error'], $_SESSION['reply_content']);
-$isLocked    = ($thread['status'] ?? '') === 'locked';
+$isLocked    = bb_thread_is_locked($thread);
+$isSticky    = bb_thread_is_sticky($thread);
 $threaded          = !empty($threaded);
 $postNumbers       = $postNumbers ?? [];
 $allById           = $allById ?? [];
@@ -82,7 +83,7 @@ function render_post($data, $number, $threadId, $threadUrl, $opts = []) {
     $threaded   = !empty($opts['threaded']);
     $canEdit    = function_exists('is_logged_in') && is_logged_in()
                 && (($_SESSION['user_id'] ?? 0) == ($data['user_id'] ?? -1) || (function_exists('is_admin') && is_admin()));
-    $isLocked   = ($thread['status'] ?? '') === 'locked';
+    $isLocked   = bb_thread_is_locked($thread);
     $compact    = $depth > 0;
     $collapsed  = !empty($opts['collapsed']);
     $hiddenCount = (int)($opts['hidden_count'] ?? 0);
@@ -112,7 +113,7 @@ function render_post($data, $number, $threadId, $threadUrl, $opts = []) {
                                 <?= escape($thread['category_name'] ?? 'General') ?>
                             </a>
                         <?php endif; ?>
-                        <?php if (($thread['status'] ?? '') === 'sticky'): ?>
+                        <?php if (!empty($isSticky) || bb_thread_is_sticky($thread)): ?>
                             <span class="pill pill-sticky"><i class="fas fa-thumbtack"></i><?= t('sticky') ?></span>
                         <?php endif; ?>
                         <?php if ($isLocked): ?>
@@ -175,10 +176,10 @@ function render_post($data, $number, $threadId, $threadUrl, $opts = []) {
                                     <li>
                                         <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
                                             <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
-                                            <input type="hidden" name="do" value="<?= ($thread['status'] ?? '') === 'sticky' ? 'unsticky' : 'sticky' ?>">
+                                            <input type="hidden" name="do" value="<?= bb_thread_is_sticky($thread) ? 'unsticky' : 'sticky' ?>">
                                             <input type="hidden" name="id" value="<?= (int)$threadId ?>">
                                             <button type="submit" class="dropdown-item">
-                                                <i class="fas fa-thumbtack"></i> <?= ($thread['status'] ?? '') === 'sticky' ? t('unsticky_thread') : t('sticky_thread') ?>
+                                                <i class="fas fa-thumbtack"></i> <?= bb_thread_is_sticky($thread) ? t('unsticky_thread') : t('sticky_thread') ?>
                                             </button>
                                         </form>
                                     </li>
@@ -259,6 +260,11 @@ function render_post($data, $number, $threadId, $threadUrl, $opts = []) {
                             <i class="fas <?= $collapsed ? 'fa-plus' : 'fa-minus' ?>"></i>
                             <?php if ($hiddenCount > 0): ?><span class="post-collapse-count"><?= $hiddenCount ?></span><?php endif; ?>
                         </button>
+                    <?php endif; ?>
+                    <?php if (!empty($opts['more_replies_url'])): ?>
+                        <a class="post-action post-more-replies" href="<?= escape($opts['more_replies_url']) ?>">
+                            <i class="fas fa-comments"></i> <?= t('show_more_replies') ?>
+                        </a>
                     <?php endif; ?>
                     <a class="post-action" href="<?= $threadUrl ?>#<?= escape($anchor) ?>" title="<?= t('permalink') ?>"><i class="fas fa-link"></i></a>
                     <?php if ($canEdit): ?>
@@ -343,6 +349,15 @@ function render_comment_tree($ids, $byId, $childrenMap, $depth, $ctx, $numbers, 
         $collapsed = $hasChildren && $depth >= $autoCollapseDepth;
 
         echo '<div class="comment-node'.($collapsed ? ' comment-collapsed' : '').'" data-depth="'.(int)$depth.'">';
+        $moreUrl = null;
+        if (!empty($ctx['more_replies'][$id])) {
+            $moreUrl = url('thread', [
+                'id' => $ctx['thread_id'],
+                'slug' => slugify($ctx['thread_title'] ?? ''),
+                'post_page' => $ctx['post_page'] ?? 1,
+                'show_replies' => $id,
+            ]) . '#post-' . $id;
+        }
         render_post($post, $numbers[$id] ?? 0, $ctx['thread_id'], $ctx['thread_url'], [
             'can_moderate' => $ctx['can_moderate'],
             'categories'   => $ctx['categories'],
@@ -354,6 +369,7 @@ function render_comment_tree($ids, $byId, $childrenMap, $depth, $ctx, $numbers, 
             'children_id'  => $childrenId,
             'hidden_count' => (int)($ctx['descendant_counts'][$id] ?? 0),
             'collapsed'    => $collapsed,
+            'more_replies_url' => $moreUrl,
         ]);
 
         if ($hasChildren) {
@@ -442,14 +458,14 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
                     <input type="hidden" name="thread_id" value="<?= (int)$threadId ?>">
                     <div class="mb-3">
                         <label class="form-label"><?= t('merge_thread') ?></label>
-                        <input type="text" name="target_title" class="form-control" placeholder="<?= t('target_thread_title') ?>" required list="thread-titles">
-                        <datalist id="thread-titles">
+                        <select name="target_thread_id" class="form-select" required>
+                            <option value=""><?= t('target_thread_title') ?></option>
                             <?php
-                            $allThreads = $pdo->query("SELECT title FROM threads WHERE id != $threadId ORDER BY created_at DESC LIMIT 50")->fetchAll(PDO::FETCH_COLUMN);
+                            $allThreads = $pdo->query("SELECT id, title FROM threads WHERE id != " . (int)$threadId . " ORDER BY created_at DESC LIMIT 100")->fetchAll();
                             foreach ($allThreads as $t): ?>
-                                <option value="<?= escape($t) ?>">
+                                <option value="<?= (int)$t['id'] ?>">#<?= (int)$t['id'] ?> — <?= escape($t['title']) ?></option>
                             <?php endforeach; ?>
-                        </datalist>
+                        </select>
                         <div class="form-text"><?= t('merge_thread_confirm') ?></div>
                     </div>
                     <div class="d-flex justify-content-end gap-2">
@@ -531,6 +547,9 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
                 'max_indent' => 6,
                 'auto_collapse_depth' => $autoCollapseDepth,
                 'descendant_counts' => $descendantCounts,
+                'more_replies' => $moreReplies ?? [],
+                'thread_title' => $thread['title'] ?? '',
+                'post_page' => $postPage,
             ], $postNumbers, $visitedCommentIds);
             ?>
         <?php else: ?>

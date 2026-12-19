@@ -33,21 +33,13 @@ function handle_new_thread(string $method): \Bulletin\Response|bool
         $content = validate_input($_POST['content'] ?? '');
         $categoryId = (int)($_POST['category_id'] ?? 1);
 
-        $catStmt = $pdo->prepare("SELECT allowed_roles FROM categories WHERE id = ?");
-        $catStmt->execute([$categoryId]);
-        $allowedRoles = $catStmt->fetchColumn();
-        $userId = (int)$_SESSION['user_id'];
-        if ($allowedRoles && $allowedRoles !== 'all' && !$authz->can($userId, 'admin.access')) {
-            if ($allowedRoles === 'moderator' && !$authz->can($userId, 'moderation.manage')) {
-                throw new \Bulletin\ForbiddenException(t('not_authorized_category'));
-            } elseif ($allowedRoles === 'admin' && !$authz->hasRole($userId, 'admin')) {
-                throw new \Bulletin\ForbiddenException(t('not_authorized_category'));
-            } else {
-                $allowed = json_decode($allowedRoles, true);
-                if ($allowed && is_array($allowed) && !in_array($_SESSION['user_role'] ?? 'user', $allowed)) {
-                    throw new \Bulletin\ForbiddenException(t('not_authorized_category'));
-                }
-            }
+        $catExists = $pdo->prepare("SELECT COUNT(*) FROM categories WHERE id = ?");
+        $catExists->execute([$categoryId]);
+        if ((int)$catExists->fetchColumn() === 0) {
+            throw new \Bulletin\ValidationException(['category' => 'Category not found']);
+        }
+        if (!can_post_in_category($pdo, $categoryId, (int)$_SESSION['user_id'])) {
+            throw new \Bulletin\ForbiddenException(t('not_authorized_category'));
         }
 
         if ($title === '' || $content === '') {

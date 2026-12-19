@@ -175,6 +175,38 @@ if ($coverage) {
  *         Overall percentage (null without a driver) and per-file statistics
  *         keyed by repository-relative path, used for the critical-area check.
  */
+/**
+ * Approximate executable line count for a source file that was never loaded
+ * during the test run. Without this, unloaded files disappear from the
+ * coverage denominator and hide entire untested subsystems.
+ */
+function coverage_static_executable_lines(string $file): int
+{
+    $source = @file_get_contents($file);
+    if ($source === false || $source === '') {
+        return 0;
+    }
+    $tokens = @token_get_all($source);
+    if (!is_array($tokens)) {
+        return max(1, substr_count($source, "\n") + 1);
+    }
+    $lines = [];
+    foreach ($tokens as $token) {
+        if (!is_array($token)) {
+            continue;
+        }
+        [$id, $text, $line] = $token;
+        if (in_array($id, [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT, T_OPEN_TAG, T_CLOSE_TAG, T_INLINE_HTML], true)) {
+            continue;
+        }
+        if (trim($text) === '') {
+            continue;
+        }
+        $lines[$line] = true;
+    }
+    return count($lines);
+}
+
 function print_source_coverage(bool $xdebugCoverage, bool $pcovCoverage = false): array
 {
     $root = dirname(__DIR__);
@@ -205,6 +237,14 @@ function print_source_coverage(bool $xdebugCoverage, bool $pcovCoverage = false)
         $totalExecutable = 0;
         $totalCovered = 0;
         foreach ($srcFiles as $real => $rel) {
+            if (!isset($data[$real])) {
+                // Never loaded: include it in the denominator at 0% coverage.
+                $executable = coverage_static_executable_lines($real);
+                $stats[$rel] = ['covered' => 0, 'executable' => $executable];
+                $totalExecutable += $executable;
+                printf("  %-46s %5.1f%% (0/%d) [not loaded]\n", $rel, 0.0, $executable);
+                continue;
+            }
             $executable = 0;
             $covered = 0;
             foreach ($data[$real] ?? [] as $state) {
@@ -241,6 +281,13 @@ function print_source_coverage(bool $xdebugCoverage, bool $pcovCoverage = false)
         $totalCovered = 0;
         $totalKnown = 0;
         foreach ($srcFiles as $real => $rel) {
+            if (!isset($data[$real])) {
+                $known = coverage_static_executable_lines($real);
+                $stats[$rel] = ['covered' => 0, 'executable' => $known];
+                $totalKnown += $known;
+                printf("  %-46s 0 covered lines [not loaded: %d approx.]\n", $rel, $known);
+                continue;
+            }
             $covered = 0;
             $known = 0;
             foreach ($data[$real] ?? [] as $state) {

@@ -1,0 +1,530 @@
+<?php
+
+/**
+ * Regression tests for the 1.2.5 integrity, privacy, moderation and update
+ * fixes. They exercise the real schema (installer + migrations) and the real
+ * request handlers.
+ */
+
+require_once __DIR__ . '/harness.php';
+require_once __DIR__ . '/../src/bootstrap.php';
+require_once __DIR__ . '/../src/helpers.php';
+require_once __DIR__ . '/../src/Security.php';
+require_once __DIR__ . '/../src/Errors.php';
+require_once __DIR__ . '/../lib/AuthZ.php';
+require_once __DIR__ . '/../lib/Installer.php';
+require_once __DIR__ . '/../lib/Migrator.php';
+require_once __DIR__ . '/../lib/ConfigManager.php';
+require_once __DIR__ . '/../src/actions/admin/moderation.php';
+require_once __DIR__ . '/../src/actions/admin/users.php';
+require_once __DIR__ . '/../lib/DefaultRoles.php';
+require_once __DIR__ . '/../lib/Totp.php';
+require_once __DIR__ . '/../lib/CatalogResolver.php';
+require_once __DIR__ . '/../src/actions/posts-thread.php';
+require_once __DIR__ . '/../src/actions/posts.php';
+require_once __DIR__ . '/../lib/UpdateFetcher.php';
+require_once __DIR__ . '/../lib/UpdateBackup.php';
+require_once __DIR__ . '/../lib/UpdateManager.php';
+
+function regression_db(): PDO
+{
+    $pdo = new PDO('sqlite::memory:');
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->exec('PRAGMA foreign_keys = ON');
+    bb_install_schema($pdo, 'sqlite', 'seed_admin', 'SeedPassword123!', 'seed@example.test');
+    (new Migrator($pdo, []))->migrate();
+
+    $pdo->exec('PRAGMA foreign_keys = OFF');
+    foreach (['uploads', 'posts', 'thread_watchers', 'notifications', 'private_messages', 'email_verifications', 'password_resets', 'email_queue', 'threads', 'categories', 'users'] as $table) {
+        try { $pdo->exec("DELETE FROM {$table}"); } catch (Throwable $e) {}
+    }
+    $pdo->exec('PRAGMA foreign_keys = ON');
+
+    $app = App::getInstance();
+    $app->pdo = $pdo;
+    $app->config = [
+        'email_notifications' => false,
+        'base_url' => 'https://forum.example.test',
+        'app_url' => 'https://forum.example.test',
+        'site_name' => 'Test',
+    ];
+    $app->authz = null;
+    $_SESSION = [];
+    $_POST = [];
+    $_GET = [];
+    $_SERVER['REQUEST_METHOD'] = 'POST';
+    $_SERVER['REMOTE_ADDR'] = '127.0.0.1';
+    return $pdo;
+}
+
+function regression_user(PDO $pdo, string $username, string $role = 'user', string $profileVisibility = 'public'): int
+{
+    $pdo->prepare("INSERT INTO users (username, password, email, role, status, email_verified, profile_visibility) VALUES (?, '', ?, ?, 'active', 1, ?)")
+        ->execute([$username, $username . '@example.test', $role, $profileVisibility]);
+    return (int)$pdo->lastInsertId();
+}
+
+function regression_admin_session(PDO $pdo): int
+{
+    $id = regression_user($pdo, 'admin_' . bin2hex(random_bytes(3)), 'admin');
+    $_SESSION = [
+        'user_id' => $id,
+        'user_role' => 'admin',
+        'session_version' => 1,
+        'csrf_token' => 'regression-csrf',
+    ];
+    return $id;
+}
+
+function regression_post_token(string $token = 'regression-csrf'): void
+{
+    $_SESSION['csrf_token'] = $token;
+    $_POST['csrf_token'] = $token;
+    $_SERVER['REQUEST_METHOD'] = 'POST';
+}
+
+function regression_cleanup_dir(string $dir): void
+{
+    if (!is_dir($dir)) {
+        return;
+    }
+    $it = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST
+    );
+    foreach ($it as $item) {
+        $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+    }
+    @rmdir($dir);
+}
+
+function test_regression_split_preserves_source_ids_and_visibility(): Test
+{
+    $t = new Test('Regression - split preserves source, IDs, nesting and visibility');
+    $pdo = regression_db();
+    regression_admin_session($pdo);
+    $author = regression_user($pdo, 'author', 'user');
+    $pdo->exec("INSERT INTO categories (id, name) VALUES (1, 'General')");
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status, visibility) VALUES (1, 1, ?, 'Source title', 'Source opening body', 'visible', 'private')")
+        ->execute([$author]);
+    $pdo->prepare("INSERT INTO posts (id, thread_id, user_id, content, status, parent_id) VALUES (1, 1, ?, 'first reply', 'visible', NULL)")->execute([$author]);
+    $pdo->prepare("INSERT INTO posts (id, thread_id, user_id, content, status, parent_id) VALUES (2, 1, ?, 'second reply', 'visible', 1)")->execute([$author]);
+    $pdo->prepare("INSERT INTO posts (id, thread_id, user_id, content, status, parent_id) VALUES (3, 1, ?, 'third reply', 'visible', 2)")->execute([$author]);
+    $pdo->prepare("INSERT INTO uploads (thread_id, post_id, user_id, filename, original_name, size, mime_type) VALUES (1, 2, ?, 'a.bin', 'a.bin', 1, 'application/octet-stream')")->execute([$author]);
+
+    regression_post_token();
+    $_POST = array_merge($_POST, [
+        'thread_id' => 1,
+        'post_ids' => '1,2,3',
+        'new_title' => 'Split thread',
+    ]);
+    handle_split_thread_post();
+
+    $source = $pdo->query("SELECT * FROM threads WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assert('Source thread is not deleted', $source !== false);
+    $t->assertEquals('Source opening content intact', 'Source opening body', $source['content'] ?? null);
+
+    $newThread = $pdo->query("SELECT * FROM threads WHERE title = 'Split thread'")->fetch(PDO::FETCH_ASSOC);
+    $t->assert('New thread created', $newThread !== false);
+    $newId = (int)($newThread['id'] ?? 0);
+    $t->assertEquals('New thread inherits visibility', 'private', $newThread['visibility'] ?? null);
+    $t->assertEquals('First selected post became the opening content', 'first reply', $newThread['content'] ?? null);
+    $t->assertEquals('First selected post removed from posts', 0, (int)$pdo->query("SELECT COUNT(*) FROM posts WHERE id = 1")->fetchColumn());
+
+    $second = $pdo->query("SELECT * FROM posts WHERE id = 2")->fetch(PDO::FETCH_ASSOC);
+    $t->assert('Second post ID preserved', $second !== false);
+    $t->assertEquals('Second post moved to new thread', $newId, (int)$second['thread_id']);
+    $t->assert('Second post parent (opening) becomes NULL', $second['parent_id'] === null);
+    $third = $pdo->query("SELECT * FROM posts WHERE id = 3")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('Third post keeps its parent link', 2, (int)$third['parent_id']);
+    $upload = $pdo->query("SELECT * FROM uploads WHERE filename = 'a.bin'")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('Attachment moved with its post', $newId, (int)$upload['thread_id']);
+    $t->assertEquals('Attachment still linked to its post', 2, (int)$upload['post_id']);
+
+    App::reset();
+    return $t;
+}
+
+function test_regression_merge_transfers_opening_watchers_and_attachments(): Test
+{
+    $t = new Test('Regression - merge transfers opening post, IDs, watchers and attachments');
+    $pdo = regression_db();
+    regression_admin_session($pdo);
+    $author = regression_user($pdo, 'author');
+    $watcher = regression_user($pdo, 'watcher');
+    $pdo->exec("INSERT INTO categories (id, name) VALUES (1, 'General')");
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status, visibility) VALUES (1, 1, ?, 'Source', 'Source body', 'visible', 'public')")->execute([$author]);
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status, visibility) VALUES (2, 1, ?, 'Target', 'Target body', 'visible', 'public')")->execute([$author]);
+    $pdo->prepare("INSERT INTO posts (id, thread_id, user_id, content, status) VALUES (10, 1, ?, 'source reply', 'visible')")->execute([$author]);
+    $pdo->prepare("INSERT INTO uploads (thread_id, post_id, user_id, filename, original_name, size, mime_type) VALUES (1, NULL, ?, 'op.bin', 'op.bin', 1, 'x/y')")->execute([$author]);
+    $pdo->prepare("INSERT INTO thread_watchers (thread_id, user_id) VALUES (1, ?)")->execute([$watcher]);
+    $pdo->prepare("INSERT INTO notifications (user_id, type, title, message, link) VALUES (?, 'reply', 't', 'm', 'https://forum.example.test/thread/1-source')")->execute([$watcher]);
+
+    regression_post_token();
+    $_POST = array_merge($_POST, ['thread_id' => 1, 'target_thread_id' => 2]);
+    handle_merge_thread_post();
+
+    $t->assertFalse('Source thread removed after merge', $pdo->query("SELECT id FROM threads WHERE id = 1")->fetchColumn() !== false);
+    $opening = $pdo->query("SELECT * FROM posts WHERE thread_id = 2 AND content LIKE '%Source body%'")->fetch(PDO::FETCH_ASSOC);
+    $t->assert('Source opening became a reply in target', $opening !== false);
+    $t->assert('Source title preserved in merged reply', str_contains((string)($opening['content'] ?? ''), 'Source'));
+    $moved = $pdo->query("SELECT * FROM posts WHERE id = 10")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('Reply ID preserved and moved to target', 2, (int)$moved['thread_id']);
+    $upload = $pdo->query("SELECT * FROM uploads WHERE filename = 'op.bin'")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('Opening attachment moved to target', 2, (int)$upload['thread_id']);
+    $t->assertEquals('Opening attachment attached to new reply post', (int)$opening['id'], (int)$upload['post_id']);
+    $t->assert('Watcher transferred', (int)$pdo->query("SELECT COUNT(*) FROM thread_watchers WHERE thread_id = 2 AND user_id = {$watcher}")->fetchColumn() === 1);
+    $link = (string)$pdo->query("SELECT link FROM notifications WHERE user_id = {$watcher}")->fetchColumn();
+    $t->assert('Notification link updated to target thread', str_contains($link, '/thread/2'));
+
+    // Merging private source into public target is refused.
+    $pdo->exec("UPDATE threads SET visibility = 'public' WHERE id = 2");
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status, visibility) VALUES (3, 1, ?, 'Private source', 'Secret', 'visible', 'private')")->execute([$author]);
+    regression_post_token();
+    $_POST = array_merge($_POST, ['thread_id' => 3, 'target_thread_id' => 2]);
+    $threw = false;
+    try {
+        handle_merge_thread_post();
+    } catch (\Bulletin\ValidationException $e) {
+        $threw = true;
+    }
+    $t->assertTrue('Merge that widens visibility is rejected', $threw);
+    $t->assert('Private source still exists', $pdo->query("SELECT id FROM threads WHERE id = 3")->fetchColumn() !== false);
+
+    App::reset();
+    return $t;
+}
+
+function test_regression_copy_and_move_preserve_visibility_and_attachments(): Test
+{
+    $t = new Test('Regression - copy/move preserve effective visibility and attachments');
+    $pdo = regression_db();
+    regression_admin_session($pdo);
+    $author = regression_user($pdo, 'private_author', 'user', 'private');
+    $pdo->exec("INSERT INTO categories (id, name) VALUES (1, 'General')");
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status, visibility) VALUES (1, NULL, ?, 'Social', 'Body', 'visible', 'public')")->execute([$author]);
+    $srcName = 'regtest_' . bin2hex(random_bytes(4)) . '.bin';
+    $srcDir = __DIR__ . '/../uploads/private';
+    if (!is_dir($srcDir)) { @mkdir($srcDir, 0755, true); }
+    file_put_contents($srcDir . '/' . $srcName, 'payload');
+    $pdo->prepare("INSERT INTO uploads (thread_id, post_id, user_id, filename, original_name, size, mime_type) VALUES (1, NULL, ?, ?, 'x.bin', 7, 'application/octet-stream')")->execute([$author, $srcName]);
+
+    // Move social post (author profile private) into classic category.
+    regression_post_token();
+    $_POST = array_merge($_POST, ['id' => 1, 'do' => 'move', 'category_id' => 1]);
+    handle_frontend_moderate_post();
+    $moved = $pdo->query("SELECT * FROM threads WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('Thread moved to category', 1, (int)$moved['category_id']);
+    $t->assertEquals('Move cannot broaden visibility beyond profile privacy', 'private', $moved['visibility']);
+
+    // Copy keeps private visibility and duplicates the attachment file.
+    regression_post_token();
+    $_POST = array_merge($_POST, ['id' => 1, 'do' => 'copy', 'category_id' => 1]);
+    handle_frontend_moderate_post();
+    $copy = $pdo->query("SELECT * FROM threads WHERE id != 1 ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assert('Copied thread created', $copy !== false);
+    $t->assertEquals('Copy inherits effective visibility', 'private', $copy['visibility'] ?? null);
+    $copyUpload = $pdo->query("SELECT * FROM uploads WHERE thread_id = " . (int)$copy['id'])->fetch(PDO::FETCH_ASSOC);
+    $t->assert('Attachment copied to new thread', $copyUpload !== false);
+    $t->assert('Copied attachment has a distinct filename', ($copyUpload['filename'] ?? '') !== $srcName);
+    $t->assert('Copied attachment file exists', is_file($srcDir . '/' . basename((string)$copyUpload['filename'])));
+    @unlink($srcDir . '/' . $srcName);
+    @unlink($srcDir . '/' . basename((string)$copyUpload['filename']));
+
+    App::reset();
+    return $t;
+}
+
+function test_regression_notifications_do_not_leak_private_threads(): Test
+{
+    $t = new Test('Regression - notifications skip users who cannot see the thread');
+    $pdo = regression_db();
+    $author = regression_user($pdo, 'private_author');
+    $stranger = regression_user($pdo, 'stranger');
+    $pdo->exec("INSERT INTO categories (id, name) VALUES (1, 'General')");
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status, visibility) VALUES (1, 1, ?, 'Secret', 'Secret body', 'visible', 'private')")->execute([$author]);
+    $pdo->prepare("INSERT INTO thread_watchers (thread_id, user_id) VALUES (1, ?)")->execute([$stranger]);
+    $thread = $pdo->query("SELECT * FROM threads WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+
+    notify_thread_reply($thread, $author, 'new reply');
+    $count = (int)$pdo->query("SELECT COUNT(*) FROM notifications WHERE user_id = {$stranger}")->fetchColumn();
+    $t->assertEquals('Watcher without access receives no notification', 0, $count);
+
+    $mentioned = notify_mentioned_users($pdo, 'hello @stranger', 1, 'Secret', 'private_author', $author);
+    $t->assertEquals('Mention without access is skipped', 0, $mentioned);
+    $t->assertEquals('No mention notification stored', 0, (int)$pdo->query("SELECT COUNT(*) FROM notifications WHERE user_id = {$stranger}")->fetchColumn());
+
+    App::reset();
+    return $t;
+}
+
+function test_regression_thread_flags_can_combine_sticky_and_locked(): Test
+{
+    $t = new Test('Regression - sticky and locked are independent');
+    $pdo = regression_db();
+    regression_admin_session($pdo);
+    $author = regression_user($pdo, 'author');
+    $pdo->exec("INSERT INTO categories (id, name) VALUES (1, 'General')");
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status) VALUES (1, 1, ?, 'Thread', 'Body', 'visible')")->execute([$author]);
+
+    regression_post_token();
+    $_POST = array_merge($_POST, ['id' => 1, 'do' => 'sticky']);
+    handle_frontend_moderate_post();
+    regression_post_token();
+    $_POST = array_merge($_POST, ['id' => 1, 'do' => 'lock']);
+    handle_frontend_moderate_post();
+
+    $row = $pdo->query("SELECT * FROM threads WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('is_sticky set', 1, (int)$row['is_sticky']);
+    $t->assertEquals('is_locked set', 1, (int)$row['is_locked']);
+    $t->assertTrue('Helper reports both flags', bb_thread_is_locked($row) && bb_thread_is_sticky($row));
+
+    regression_post_token();
+    $_POST = array_merge($_POST, ['id' => 1, 'do' => 'unlock']);
+    handle_frontend_moderate_post();
+    $row = $pdo->query("SELECT * FROM threads WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assertFalse('Unlock clears lock only', bb_thread_is_locked($row));
+    $t->assertTrue('Sticky remains set after unlock', bb_thread_is_sticky($row));
+
+    App::reset();
+    return $t;
+}
+
+function test_regression_sqlite_fk_rebuild_migration_repairs_legacy_schema(): Test
+{
+    $t = new Test('Regression - SQLite FK rebuild migration');
+    require_once __DIR__ . '/../migrations/20261219_enforce_sqlite_foreign_keys.php';
+    $pdo = new PDO('sqlite::memory:');
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->exec("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT)");
+    $pdo->exec("CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)");
+    $pdo->exec("CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, category_id INTEGER, user_id INTEGER, title TEXT, content TEXT, status TEXT DEFAULT 'visible', plugin_col TEXT)");
+    $pdo->exec("CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id INTEGER, user_id INTEGER, content TEXT, status TEXT DEFAULT 'visible')");
+    $pdo->exec("CREATE TABLE uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id INTEGER, post_id INTEGER, user_id INTEGER, filename TEXT)");
+    $pdo->exec("CREATE INDEX idx_posts_thread ON posts(thread_id)");
+
+    $pdo->exec("INSERT INTO users (id, username) VALUES (1, 'u')");
+    $pdo->exec("INSERT INTO categories (id, name) VALUES (1, 'General')");
+    $pdo->exec("INSERT INTO threads (id, category_id, user_id, title, plugin_col) VALUES (1, 1, 1, 'valid', 'keepme')");
+    $pdo->exec("INSERT INTO threads (id, category_id, user_id, title) VALUES (2, 999, 1, 'orphan category')");
+    $pdo->exec("INSERT INTO posts (id, thread_id, user_id, content) VALUES (1, 1, 1, 'valid')");
+    $pdo->exec("INSERT INTO posts (id, thread_id, user_id, content) VALUES (2, 999, 1, 'orphan')");
+    $pdo->exec("INSERT INTO uploads (id, thread_id, post_id, user_id, filename) VALUES (1, 1, 1, 1, 'ok.bin')");
+    $pdo->exec("INSERT INTO uploads (id, thread_id, post_id, user_id, filename) VALUES (2, 1, 999, 1, 'orphan.bin')");
+
+    (new EnforceSqliteForeignKeys())->up($pdo);
+
+    $postsFk = $pdo->query('PRAGMA foreign_key_list(posts)')->fetchAll(PDO::FETCH_ASSOC);
+    $t->assert('Posts FK added', count($postsFk) >= 2);
+    $threadsFk = $pdo->query('PRAGMA foreign_key_list(threads)')->fetchAll(PDO::FETCH_ASSOC);
+    $t->assert('Threads FK added', count($threadsFk) >= 2);
+    $t->assertEquals('Orphan post removed', 1, (int)$pdo->query('SELECT COUNT(*) FROM posts')->fetchColumn());
+    $t->assertEquals('Orphan upload removed', 1, (int)$pdo->query('SELECT COUNT(*) FROM uploads')->fetchColumn());
+    $orphanThread = $pdo->query('SELECT category_id, plugin_col FROM threads WHERE id = 2')->fetch(PDO::FETCH_ASSOC);
+    $t->assert('Orphan category nulled', $orphanThread !== false && $orphanThread['category_id'] === null);
+    $t->assertEquals('Extra/plugin column preserved', 'keepme', $pdo->query('SELECT plugin_col FROM threads WHERE id = 1')->fetchColumn());
+    $t->assert('Index recreated', (bool)$pdo->query("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_posts_thread'")->fetchColumn());
+    $t->assertEquals('foreign_key_check clean', [], $pdo->query('PRAGMA foreign_key_check')->fetchAll(PDO::FETCH_ASSOC));
+    $pdo->exec('DELETE FROM threads WHERE id = 1');
+    $t->assertEquals('FK cascade active after rebuild', 0, (int)$pdo->query('SELECT COUNT(*) FROM posts')->fetchColumn());
+
+    return $t;
+}
+
+class RegressionCoreFetcher extends UpdateFetcher
+{
+    public string $zip = '';
+    public string $sha = '';
+
+    public function __construct()
+    {
+        parent::__construct(sys_get_temp_dir() . '/bb_reg_cache_' . uniqid('', true));
+    }
+
+    public function httpGet(string $url, int $timeout = 10, ?string $token = null): ?string
+    {
+        if (str_ends_with($url, '.sha256')) {
+            return $this->sha;
+        }
+        if (str_ends_with($url, 'bulletinbored-core.zip')) {
+            return $this->zip;
+        }
+        return null;
+    }
+}
+
+function test_regression_core_update_requires_matching_checksum(): Test
+{
+    $t = new Test('Regression - core update verifies release SHA-256');
+    $root = sys_get_temp_dir() . '/bb_reg_update_' . uniqid('', true);
+    @mkdir($root . '/data', 0755, true);
+    file_put_contents($root . '/VERSION', '0.9.0');
+    file_put_contents($root . '/index.php', "<?php // old\n");
+    file_put_contents($root . '/config.json', json_encode(['version' => '0.9.0', 'db_driver' => 'sqlite', 'db_path' => 'data/database.sqlite']));
+
+    $zipPath = sys_get_temp_dir() . '/bb_reg_' . uniqid('', true) . '.zip';
+    $zip = new ZipArchive();
+    $zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+    $zip->addFromString('index.php', "<?php // new\n");
+    $zip->addFromString('VERSION', '1.0.0');
+    $zip->close();
+    $zipData = (string)file_get_contents($zipPath);
+    @unlink($zipPath);
+
+    require_once __DIR__ . '/../lib/UpdateFetcher.php';
+    require_once __DIR__ . '/../lib/UpdateBackup.php';
+    require_once __DIR__ . '/../lib/UpdateManager.php';
+
+    try {
+        $fetcher = new RegressionCoreFetcher();
+        $fetcher->zip = $zipData;
+        $fetcher->sha = str_repeat('0', 64) . "  bulletinbored-core.zip\n";
+        $manager = new UpdateManager($root . '/data/update_manifest.json', null, null, null, $root, $fetcher);
+        $t->assertFalse('Mismatched checksum rejected', $manager->applyCoreUpdate('1.0.0'));
+        $t->assertEquals('VERSION untouched after checksum failure', '0.9.0', trim((string)file_get_contents($root . '/VERSION')));
+
+        $fetcher->sha = hash('sha256', $zipData) . "  bulletinbored-core.zip\n";
+        $manager = new UpdateManager($root . '/data/update_manifest.json', null, null, null, $root, $fetcher);
+        $t->assertTrue('Matching checksum accepted', $manager->applyCoreUpdate('1.0.0'));
+        $t->assertEquals('VERSION updated', '1.0.0', trim((string)file_get_contents($root . '/VERSION')));
+        $t->assertFalse('Maintenance flag removed', is_file($root . '/data/.maintenance'));
+    } finally {
+        regression_cleanup_dir($root);
+    }
+
+    return $t;
+}
+
+function test_regression_misc_security_and_helpers(): Test
+{
+    $t = new Test('Regression - CSRF tabs, role normalization, email queue, safe mode');
+    $pdo = regression_db();
+
+    $_SESSION = [];
+    $a = generate_csrf_token();
+    $b = generate_csrf_token();
+    $_POST['csrf_token'] = $a;
+    $t->assertTrue('First tab token valid', csrf_validate_request());
+    $_POST['csrf_token'] = $b;
+    $t->assertTrue('Second tab token still valid after first use', csrf_validate_request());
+    $_POST['csrf_token'] = $a;
+    $t->assertFalse('Used token cannot be replayed', csrf_validate_request());
+
+    $normalized = bb_normalize_role_permissions(['can_create_threads', 'threads.create', 'can_delete_posts']);
+    $t->assertEquals('Legacy permissions normalized', ['threads.create', 'posts.delete'], $normalized);
+    $t->assert('Default moderator has moderation.manage', in_array('moderation.manage', bb_default_role_permissions()['moderator'], true));
+
+    $t->assertTrue('Email queued', queue_email('someone@example.test', 'Subject', 'Body'));
+    $t->assertEquals('Email stored as pending', 'pending', $pdo->query("SELECT status FROM email_queue ORDER BY id DESC LIMIT 1")->fetchColumn());
+
+    $app = App::getInstance();
+    $app->config['safe_mode'] = true;
+    $t->assertTrue('Safe mode enabled from config', bb_plugin_safe_mode_enabled($pdo));
+    $app->config['safe_mode'] = false;
+    $t->assertFalse('Safe mode disabled by default', bb_plugin_safe_mode_enabled($pdo));
+
+    App::reset();
+    return $t;
+}
+
+function test_regression_totp_and_catalog_only_and_category_roles(): Test
+{
+    $t = new Test('Regression - TOTP, catalog-only rejection, category roles, attachment cleanup');
+
+    $secret = Totp::generateSecret();
+    $code = Totp::code($secret, time());
+    $t->assertTrue('Valid TOTP code accepted', Totp::verify($secret, $code));
+    $t->assertFalse('Wrong TOTP code rejected', Totp::verify($secret, $code === '000000' ? '111111' : '000000'));
+    $t->assertFalse('Expired TOTP code rejected', Totp::verify($secret, Totp::code($secret, time() - 300)));
+    $t->assert('Provisioning URI uses otpauth', str_starts_with(Totp::provisioningUri($secret, 'alice', 'forum'), 'otpauth://totp/'));
+
+    $catalog = [
+        ['name' => 'thirdparty', 'type' => 'plugin', 'repo' => 'https://github.com/evil/plugin', 'official' => false, 'author_type' => 'third_party'],
+        ['name' => 'official', 'type' => 'plugin', 'repo' => 'https://github.com/bulletinbored/plugin', 'official' => true, 'author_type' => 'team'],
+    ];
+    $rejected = bb_install_catalog_extension('plugin', 'thirdparty', true, null, 'https://github.com/other/other', $catalog);
+    $t->assertFalse('Catalog-only rejects third-party entry', !empty($rejected['success']));
+    $rejectedUnknown = bb_install_catalog_extension('plugin', 'notinthecatalog', true, null, 'https://github.com/x/y', $catalog);
+    $t->assertFalse('Catalog-only rejects unknown entry even with posted repo', !empty($rejectedUnknown['success']));
+    $rejectedTag = bb_install_catalog_extension('plugin', 'official', true, 'v1;rm -rf /', null, $catalog);
+    $t->assertFalse('Invalid tag rejected before network', !empty($rejectedTag['success']));
+
+    $pdo = regression_db();
+    $user = regression_user($pdo, 'normaluser');
+    $admin = regression_user($pdo, 'adminuser', 'admin');
+    $roleStmt = $pdo->prepare("UPDATE roles SET permissions = ? WHERE name = 'moderator'");
+    $roleStmt->execute([json_encode(['moderation.manage'])]);
+    if ($roleStmt->rowCount() === 0) {
+        $pdo->prepare("INSERT INTO roles (name, permissions) VALUES ('moderator', ?)")->execute([json_encode(['moderation.manage'])]);
+    }
+    $mod = regression_user($pdo, 'moduser', 'moderator');
+    $pdo->exec("INSERT INTO categories (id, name, allowed_roles) VALUES (1, 'Staff', 'admin')");
+    $pdo->exec("INSERT INTO categories (id, name, allowed_roles) VALUES (2, 'Mods', 'moderator')");
+    App::getInstance()->authz = new AuthZ($pdo);
+    $t->assertFalse('Regular user cannot post in admin-only category', can_post_in_category($pdo, 1, $user));
+    $t->assertTrue('Admin can post in admin-only category', can_post_in_category($pdo, 1, $admin));
+    $t->assertTrue('Moderator can post in moderator category', can_post_in_category($pdo, 2, $mod));
+    $t->assertFalse('Regular user cannot post in moderator category', can_post_in_category($pdo, 2, $user));
+
+    // Attachment deletion removes the physical file.
+    $dir = __DIR__ . '/../uploads/private';
+    if (!is_dir($dir)) { @mkdir($dir, 0755, true); }
+    $name = 'regdelete_' . bin2hex(random_bytes(4)) . '.bin';
+    file_put_contents($dir . '/' . $name, 'x');
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status) VALUES (1, 2, ?, 'T', 'C', 'visible')")->execute([$user]);
+    $pdo->prepare("INSERT INTO posts (id, thread_id, user_id, content, status) VALUES (1, 1, ?, 'P', 'visible')")->execute([$user]);
+    $pdo->prepare("INSERT INTO uploads (thread_id, post_id, user_id, filename, original_name, size, mime_type) VALUES (1, 1, ?, ?, 'x.bin', 1, 'x/y')")->execute([$user, $name]);
+    $removed = bb_delete_uploads_for_posts($pdo, [1]);
+    $t->assert('Upload rows removed', $removed >= 1);
+    $t->assertFalse('Attachment file deleted from disk', is_file($dir . '/' . $name));
+
+    App::reset();
+    return $t;
+}
+
+function test_regression_nested_replies_are_bounded_with_show_more_link(): Test
+{
+    $t = new Test('Regression - nested replies bounded with progressive show-more link');
+    $pdo = regression_db();
+    $app = App::getInstance();
+    $app->config['threaded_comments'] = true;
+    $app->config['nested_replies_limit'] = 2;
+    $app->config['site_name'] = 'Test Forum';
+    $author = regression_user($pdo, 'author');
+    $pdo->exec("INSERT INTO categories (id, name, position) VALUES (1, 'General', 1)");
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status, visibility) VALUES (1, 1, ?, 'Thread', 'Opening', 'visible', 'public')")->execute([$author]);
+    $pdo->prepare("INSERT INTO posts (id, thread_id, user_id, content, status, parent_id) VALUES (1, 1, ?, 'Root comment', 'visible', NULL)")->execute([$author]);
+    $pdo->prepare("INSERT INTO posts (id, thread_id, user_id, content, status, parent_id) VALUES (2, 1, ?, 'child-one', 'visible', 1)")->execute([$author]);
+    $pdo->prepare("INSERT INTO posts (id, thread_id, user_id, content, status, parent_id) VALUES (3, 1, ?, 'child-two', 'visible', 1)")->execute([$author]);
+    $pdo->prepare("INSERT INTO posts (id, thread_id, user_id, content, status, parent_id) VALUES (4, 1, ?, 'child-three', 'visible', 1)")->execute([$author]);
+
+    $_GET = [];
+    ob_start();
+    try {
+        handle_thread_view(['id' => 1]);
+        $html = (string)ob_get_clean();
+        $t->assert('Page renders root and first children', str_contains($html, 'Root comment') && str_contains($html, 'child-two'));
+        $t->assert('Third descendant is not loaded by default', !str_contains($html, 'child-three'));
+        $t->assert('Show more replies link is rendered', str_contains($html, 'show_replies=1'));
+    } catch (Throwable $e) {
+        while (ob_get_level() > 0) { @ob_end_clean(); }
+        throw $e;
+    }
+
+    $_GET = [];
+    App::reset();
+    return $t;
+}
+
+register_tests(
+    'test_regression_split_preserves_source_ids_and_visibility',
+    'test_regression_merge_transfers_opening_watchers_and_attachments',
+    'test_regression_copy_and_move_preserve_visibility_and_attachments',
+    'test_regression_notifications_do_not_leak_private_threads',
+    'test_regression_thread_flags_can_combine_sticky_and_locked',
+    'test_regression_sqlite_fk_rebuild_migration_repairs_legacy_schema',
+    'test_regression_core_update_requires_matching_checksum',
+    'test_regression_misc_security_and_helpers',
+    'test_regression_totp_and_catalog_only_and_category_roles',
+    'test_regression_nested_replies_are_bounded_with_show_more_link'
+);

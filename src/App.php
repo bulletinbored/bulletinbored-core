@@ -62,6 +62,9 @@ class App
      */
     public function clientIp(): string
     {
+        if (function_exists('trusted_proxies_client_ip')) {
+            return trusted_proxies_client_ip();
+        }
         return $this->forwardedFor ?? $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
     }
 }

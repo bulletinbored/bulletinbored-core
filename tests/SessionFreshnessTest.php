@@ -245,6 +245,7 @@ function test_admin_disconnects_user_sessions(): Test
     App::getInstance()->pdo = $pdo;
 
     $target = session_freshness_login($pdo, 'target', 'user');
+    session_freshness_login($pdo, 'disconnect_admin', 'admin');
     $_SESSION['csrf_token'] = 'csrf-token-value';
     $_POST = ['id' => $target['id'], 'csrf_token' => 'csrf-token-value'];
     $_SERVER['REMOTE_ADDR'] = '127.0.0.1';

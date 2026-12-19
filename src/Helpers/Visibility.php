@@ -82,7 +82,11 @@ function bb_visibility_column_exists(string $table, string $column): bool
             $exists = in_array($column, $columns, true);
         }
     } catch (\Throwable $e) {
-        $exists = false;
+        // Cannot tell whether the column exists: report it as present so the
+        // caller's query fails closed instead of silently treating the data as
+        // public. Missing columns on a readable schema still return false.
+        error_log('bb_visibility_column_exists: ' . $e->getMessage());
+        $exists = true;
     }
 
     $entry[$key] = $exists;
@@ -106,9 +110,12 @@ function bb_profile_visibility_select(string $alias = 'u', string $as = 'author_
 function bb_normalize_visibility(mixed $visibility): string
 {
     $visibility = strtolower(trim((string)$visibility));
+    if ($visibility === '') {
+        return 'public';
+    }
     return in_array($visibility, ['public', 'followers', 'private'], true)
         ? $visibility
-        : 'public';
+        : 'private';
 }
 
 function bb_visibility_rank(string $visibility): int
@@ -176,7 +183,7 @@ function bb_user_profile_visibility(int $userId): string
 
     $pdo = App::getInstance()->pdo;
     if (!$pdo instanceof PDO) {
-        return 'public';
+        return 'private';
     }
 
     $entry = $cache[$pdo] ?? [];
@@ -184,13 +191,19 @@ function bb_user_profile_visibility(int $userId): string
         return $entry[$userId];
     }
 
-    try {
-        $stmt = $pdo->prepare("SELECT profile_visibility FROM users WHERE id = ?");
-        $stmt->execute([$userId]);
-        $value = $stmt->fetchColumn();
-        $visibility = $value === false ? 'public' : bb_normalize_visibility($value);
-    } catch (\Throwable $e) {
-        $visibility = 'public';
+    if (!bb_visibility_column_exists('users', 'profile_visibility')) {
+        $visibility = 'public'; // pre-migration/legacy schema
+    } else {
+        try {
+            $stmt = $pdo->prepare("SELECT profile_visibility FROM users WHERE id = ?");
+            $stmt->execute([$userId]);
+            $value = $stmt->fetchColumn();
+            // Missing user row or unreadable value must not make content public.
+            $visibility = $value === false ? 'private' : bb_normalize_visibility($value);
+        } catch (\Throwable $e) {
+            error_log('bb_user_profile_visibility: ' . $e->getMessage());
+            $visibility = 'private';
+        }
     }
 
     $entry[$userId] = $visibility;

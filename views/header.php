@@ -29,11 +29,8 @@ function render_header($title = 'bulletinbored', $options = []) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?= escape($title) ?> - <?= escape(strip_tags($siteName)) ?></title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link href="<?= base_url() ?>/assets/vendor/bootstrap.min.css" rel="stylesheet">
+    <link href="<?= base_url() ?>/assets/vendor/fontawesome.min.css?v=20261219" rel="stylesheet">
     <?php if ($siteFavicon): ?>
     <link rel="icon" type="<?= str_ends_with(strtolower($siteFavicon), '.svg') ? 'image/svg+xml' : (str_ends_with(strtolower($siteFavicon), '.ico') ? 'image/x-icon' : 'image/png') ?>" href="<?= escape($siteFavicon) ?>">
     <?php else: ?>
@@ -49,13 +46,13 @@ function render_header($title = 'bulletinbored', $options = []) {
     if (!empty($GLOBALS['pluginManager']) && method_exists($GLOBALS['pluginManager'], 'runHook')) {
         $GLOBALS['pluginManager']->runHook('before_render');
         $GLOBALS['pluginManager']->runHook('frontend_before_render');
-        if (is_admin()) {
+        if (function_exists('can_access_admin') ? can_access_admin() : is_admin()) {
             $GLOBALS['pluginManager']->runHook('admin_before_render');
         }
     }
     ?>
 </head>
-<body class="<?= (function_exists('is_admin') && is_admin()) ? 'is-admin' : '' ?>">
+<body class="<?= ((function_exists('can_access_admin') ? can_access_admin() : false) ? 'is-admin' : '') ?>">
     <a class="visually-hidden-focusable position-absolute top-0 start-0 p-2 bg-white" href="#main-content">Skip to content</a>
     <script nonce="<?= htmlspecialchars(csp_nonce(), ENT_QUOTES, 'UTF-8') ?>">
         if ('scrollRestoration' in history) {
@@ -104,7 +101,7 @@ function render_header($title = 'bulletinbored', $options = []) {
                             <li><hr class="dropdown-divider"></li>
                             <li><a class="dropdown-item" href="<?= url('profile', ['user' => $_SESSION['username'] ?? '']) ?>"><i class="fas fa-id-card"></i><?= t('profile') ?></a></li>
                             <li><a class="dropdown-item" href="<?= url('edit_profile') ?>"><i class="fas fa-sliders"></i><?= t('edit_profile') ?></a></li>
-                            <?php if (function_exists('is_admin') && is_admin()): ?>
+                            <?php if (function_exists('can_access_admin') ? can_access_admin() : (function_exists('is_admin') && is_admin())): ?>
                                 <li><hr class="dropdown-divider"></li>
                                 <li><a class="dropdown-item" href="<?= url('admin') ?>"><i class="fas fa-gauge-high"></i><?= t('admin_panel') ?></a></li>
                             <?php endif; ?>
@@ -199,7 +196,7 @@ function render_header($title = 'bulletinbored', $options = []) {
                     <i class="fas fa-sliders mobile-stack-row-icon"></i>
                     <div class="mobile-stack-row-main"><div class="mobile-stack-row-title"><?= t('edit_profile') ?></div></div>
                 </a>
-                <?php if (function_exists('is_admin') && is_admin()): ?>
+                <?php if (function_exists('can_access_admin') ? can_access_admin() : (function_exists('is_admin') && is_admin())): ?>
                 <a class="mobile-stack-row" href="<?= url('admin') ?>">
                     <i class="fas fa-gauge-high mobile-stack-row-icon"></i>
                     <div class="mobile-stack-row-main"><div class="mobile-stack-row-title"><?= t('admin_panel') ?></div></div>
@@ -303,7 +300,7 @@ function render_footer() {
         </div>
     </footer>
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" nonce="<?= htmlspecialchars(csp_nonce(), ENT_QUOTES, 'UTF-8') ?>"></script>
+    <script src="<?= base_url() ?>/assets/vendor/bootstrap.bundle.min.js" nonce="<?= htmlspecialchars(csp_nonce(), ENT_QUOTES, 'UTF-8') ?>"></script>
     <?php $navbarJs = __DIR__ . '/../assets/js/navbar.js'; ?>
     <script src="<?= htmlspecialchars(base_url() . '/assets/js/navbar.js?v=' . (@filemtime($navbarJs) ?: '1'), ENT_QUOTES, 'UTF-8') ?>" nonce="<?= htmlspecialchars(csp_nonce(), ENT_QUOTES, 'UTF-8') ?>"></script>
     <script src="<?= htmlspecialchars(base_url() . '/assets/js/core-helpers.js', ENT_QUOTES, 'UTF-8') ?>" nonce="<?= htmlspecialchars(csp_nonce(), ENT_QUOTES, 'UTF-8') ?>"></script>

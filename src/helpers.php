@@ -39,14 +39,25 @@ function redirect(string $url, int $status = 302): \Bulletin\Response {
 function base_url() {
     static $baseUrl = null;
     if ($baseUrl === null) {
-        $base = App::getInstance()->config['base_url'] ?? '';
-        if (!empty($base)) {
-            $baseUrl = rtrim($base, '/');
+        $config = App::getInstance()->config;
+        $basePath = trim((string)($config['base_path'] ?? ''), '/');
+        if ($basePath !== '') {
+            $baseUrl = '/' . $basePath;
         } else {
-            $scriptName = $_SERVER['SCRIPT_NAME'] ?? '';
-            $baseUrl = rtrim(str_replace('\\', '/', dirname($scriptName)), '/');
-            if ($baseUrl === '' || $baseUrl === '\\') {
-                $baseUrl = '';
+            // Legacy configurations stored the full canonical URL in base_url.
+            // For relative links only the path component is meaningful.
+            $base = trim((string)($config['base_url'] ?? ''));
+            if ($base !== '' && preg_match('#^https?://#i', $base)) {
+                $path = parse_url($base, PHP_URL_PATH) ?: '';
+                $baseUrl = rtrim($path, '/');
+            } elseif ($base !== '') {
+                $baseUrl = '/' . trim($base, '/');
+            } else {
+                $scriptName = $_SERVER['SCRIPT_NAME'] ?? '';
+                $baseUrl = rtrim(str_replace('\\', '/', dirname($scriptName)), '/');
+                if ($baseUrl === '.' || $baseUrl === '' || $baseUrl === '\\') {
+                    $baseUrl = '';
+                }
             }
         }
     }

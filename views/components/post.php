@@ -15,19 +15,19 @@
  * @var array $uploads
  */
 
+$thread = $thread ?? [];
+$isLogged = $isLogged ?? false;
+$canModerate = $canModerate ?? false;
+$isWatching = $isWatching ?? false;
+$categories = $categories ?? [];
+$uploads = $uploads ?? [];
+$isLocked = $isLocked ?? bb_thread_is_locked($thread);
 $isOp = !empty($isOp);
 $anchor = $isOp ? 'post-1' : 'post-' . (int)($post['id'] ?? 0);
 $author = $post['author'] ?? '';
 $role = $post['author_role'] ?? 'user';
-$canEdit = $isLogged && (($_SESSION['user_id'] ?? 0) == ($post['user_id'] ?? -1) || is_admin());
+$canEdit = $isLogged && (($_SESSION['user_id'] ?? 0) == ($post['user_id'] ?? -1) || (function_exists('can_access_admin') ? can_access_admin() : is_admin()));
 $threadUrl = url('thread', ['id' => $thread['id'] ?? 0, 'slug' => slugify($thread['title'] ?? '')]);
-$uploads = $uploads ?? [];
-$isLocked = $isLocked ?? (($thread['status'] ?? '') === 'locked');
-$canModerate = $canModerate ?? false;
-$isWatching = $isWatching ?? false;
-$isLogged = $isLogged ?? false;
-$categories = $categories ?? [];
-$thread = $thread ?? [];
 ?>
 
 <article class="post <?= $isOp ? 'post-op' : '' ?>" id="<?= $this->e($anchor) ?>" data-post-id="<?= (int)($post['id'] ?? 0) ?>" data-is-op="<?= $isOp ? '1' : '0' ?>">
@@ -53,7 +53,7 @@ $thread = $thread ?? [];
                             <?= $this->e($thread['category_name'] ?? 'General') ?>
                         </a>
                     <?php endif; ?>
-                    <?php if (($thread['status'] ?? '') === 'sticky'): ?>
+                    <?php if (bb_thread_is_sticky($thread)): ?>
                         <span class="pill pill-sticky"><i class="fas fa-thumbtack"></i><?= t('sticky') ?></span>
                     <?php endif; ?>
                     <?php if ($isLocked): ?>
@@ -116,10 +116,10 @@ $thread = $thread ?? [];
                                 <li>
                                     <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
                                         <?= $this->csrfField() ?>
-                                        <input type="hidden" name="do" value="<?= ($thread['status'] ?? '') === 'sticky' ? 'unsticky' : 'sticky' ?>">
+                                        <input type="hidden" name="do" value="<?= bb_thread_is_sticky($thread) ? 'unsticky' : 'sticky' ?>">
                                         <input type="hidden" name="id" value="<?= (int)($thread['id'] ?? 0) ?>">
                                         <button type="submit" class="dropdown-item">
-                                            <i class="fas fa-thumbtack"></i> <?= ($thread['status'] ?? '') === 'sticky' ? t('unsticky_thread') : t('sticky_thread') ?>
+                                            <i class="fas fa-thumbtack"></i> <?= bb_thread_is_sticky($thread) ? t('unsticky_thread') : t('sticky_thread') ?>
                                         </button>
                                     </form>
                                 </li>

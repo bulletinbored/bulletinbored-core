@@ -9,6 +9,20 @@
 require __DIR__ . '/src/bootstrap.php';
 require __DIR__ . '/src/helpers.php';
 require __DIR__ . '/src/markdown.php';
+
+// Maintenance window (set by the updater while files are being replaced).
+// Anonymous visitors get a 503 instead of a half-updated application; an
+// authenticated admin session may pass through to finish/recover the update.
+$maintenanceFile = __DIR__ . '/data/.maintenance';
+if (is_file($maintenanceFile) && (($_SESSION['user_role'] ?? '') !== 'admin' || empty($_SESSION['user_id']))) {
+    http_response_code(503);
+    header('Retry-After: 120');
+    header('Content-Type: text/html; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Maintenance</title></head><body style="font-family:system-ui,sans-serif;max-width:38rem;margin:4rem auto;padding:0 1rem"><h1>Maintenance in progress</h1><p>The forum is being updated. Please try again in a few minutes.</p></body></html>';
+    exit;
+}
+
 require __DIR__ . '/src/setup.php';
 
 // Load managers
@@ -30,7 +44,14 @@ $themeManager = new ThemeManager(
 $pluginManager->loadTranslations($lang);
 $themeManager->loadTranslations($lang);
 
-$pluginManager->loadEnabled();
+$bbSafeMode = bb_plugin_safe_mode_enabled($pdo);
+if ($bbSafeMode) {
+    if (!defined('BB_SAFE_MODE')) {
+        define('BB_SAFE_MODE', true);
+    }
+} else {
+    $pluginManager->loadEnabled();
+}
 
 $updateManager = new UpdateManager(
     $config['update_manifest'] ?? __DIR__ . '/data/updates.json',
@@ -39,15 +60,22 @@ $updateManager = new UpdateManager(
     !empty($config['update_mirror']) ? $config['update_mirror'] : null
 );
 
-// Anonymous active-installation heartbeat (opt-out via config "telemetry").
-// Guarded internally to at most one ping per day and never allowed to throw.
+// Anonymous active-installation heartbeat (opt-in via config "telemetry").
+// Runs after the response has been produced so it is off the critical path;
+// guarded internally to at most one ping per day and never allowed to throw.
 require_once __DIR__ . '/lib/Telemetry.php';
 $telemetry = new Telemetry(__DIR__ . '/data', $config, __DIR__ . '/config.json');
-try {
-    $telemetry->maybePing(count($pluginManager->getAll()), count($themeManager->getAll()));
-} catch (\Throwable $e) {
-    // Telemetry must never affect request handling.
-}
+$bbTelemetryCounts = [count($pluginManager->getAll()), count($themeManager->getAll())];
+register_shutdown_function(function () use ($telemetry, $bbTelemetryCounts): void {
+    try {
+        if (function_exists('fastcgi_finish_request')) {
+            @fastcgi_finish_request();
+        }
+        $telemetry->maybePing($bbTelemetryCounts[0], $bbTelemetryCounts[1]);
+    } catch (\Throwable $e) {
+        // Telemetry must never affect request handling.
+    }
+});
 
 $activeTheme = $themeManager->getActive();
 $themeApiVersion = $activeTheme ? $themeManager->getVersion($activeTheme) : '1.0.0';
@@ -195,6 +223,7 @@ $router->middleware('admin')->group(function($router) {
     $router->get('/admin/langs', fn() => handle_admin_langs('GET'));
     $router->post('/admin/langs', fn() => handle_admin_langs('POST'));
     $router->get('/admin/diagnostics', fn() => handle_admin_diagnostics_get());
+    $router->post('/admin/diagnostics', fn() => handle_admin_diagnostics_get());
     $router->get('/admin/plugins', fn() => handle_admin_plugins('GET'));
     $router->post('/admin/plugins', fn() => handle_admin_plugins('POST'));
     $router->get('/admin/themes', fn() => handle_admin_themes('GET'));

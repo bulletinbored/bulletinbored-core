@@ -61,7 +61,10 @@ class AddVisibility
             $stmt->execute([$table]);
             return $stmt->fetchColumn() !== false;
         } catch (Throwable $e) {
-            return false;
+            // Never skip the privacy backfill silently: an unreadable source
+            // table must abort the migration rather than leave the default
+            // "public" visibility in place.
+            throw new RuntimeException('Visibility migration: cannot inspect table ' . $table . ': ' . $e->getMessage(), 0, $e);
         }
     }
 
@@ -117,59 +120,81 @@ class AddVisibility
         $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
 
         if ($this->tableExists($pdo, 'social_threads')) {
-            try {
-                if ($driver === 'mysql') {
-                    $pdo->exec("
-                        UPDATE threads t
-                        JOIN social_threads st ON st.thread_id = t.id
-                        SET t.visibility = st.visibility
-                        WHERE st.visibility IN ('public', 'followers', 'private')
-                    ");
-                } else {
-                    $pdo->exec("
-                        UPDATE threads
-                        SET visibility = (
-                            SELECT st.visibility FROM social_threads st
-                            WHERE st.thread_id = threads.id
-                        )
-                        WHERE EXISTS (
-                            SELECT 1 FROM social_threads st
-                            WHERE st.thread_id = threads.id
-                              AND st.visibility IN ('public', 'followers', 'private')
-                        )
-                    ");
-                }
-            } catch (Throwable $e) {
-                // Backfill is best effort: a broken legacy row must not block
-                // the migration. The default remains "public".
+            if ($driver === 'mysql') {
+                $pdo->exec("
+                    UPDATE threads t
+                    JOIN social_threads st ON st.thread_id = t.id
+                    SET t.visibility = st.visibility
+                    WHERE st.visibility IN ('public', 'followers', 'private')
+                ");
+                // Unknown legacy values fail closed instead of becoming public.
+                $pdo->exec("
+                    UPDATE threads t
+                    JOIN social_threads st ON st.thread_id = t.id
+                    SET t.visibility = 'private'
+                    WHERE st.visibility IS NULL OR st.visibility NOT IN ('public', 'followers', 'private')
+                ");
+            } else {
+                $pdo->exec("
+                    UPDATE threads
+                    SET visibility = (
+                        SELECT st.visibility FROM social_threads st
+                        WHERE st.thread_id = threads.id
+                    )
+                    WHERE EXISTS (
+                        SELECT 1 FROM social_threads st
+                        WHERE st.thread_id = threads.id
+                          AND st.visibility IN ('public', 'followers', 'private')
+                    )
+                ");
+                $pdo->exec("
+                    UPDATE threads
+                    SET visibility = 'private'
+                    WHERE EXISTS (
+                        SELECT 1 FROM social_threads st
+                        WHERE st.thread_id = threads.id
+                          AND (st.visibility IS NULL OR st.visibility NOT IN ('public', 'followers', 'private'))
+                    )
+                ");
             }
         }
 
         if ($this->tableExists($pdo, 'social_profiles')) {
-            try {
-                if ($driver === 'mysql') {
-                    $pdo->exec("
-                        UPDATE users u
-                        JOIN social_profiles sp ON sp.user_id = u.id
-                        SET u.profile_visibility = sp.privacy
-                        WHERE sp.privacy IN ('public', 'followers', 'private')
-                    ");
-                } else {
-                    $pdo->exec("
-                        UPDATE users
-                        SET profile_visibility = (
-                            SELECT sp.privacy FROM social_profiles sp
-                            WHERE sp.user_id = users.id
-                        )
-                        WHERE EXISTS (
-                            SELECT 1 FROM social_profiles sp
-                            WHERE sp.user_id = users.id
-                              AND sp.privacy IN ('public', 'followers', 'private')
-                        )
-                    ");
-                }
-            } catch (Throwable $e) {
-                // Same rationale as above.
+            if ($driver === 'mysql') {
+                $pdo->exec("
+                    UPDATE users u
+                    JOIN social_profiles sp ON sp.user_id = u.id
+                    SET u.profile_visibility = sp.privacy
+                    WHERE sp.privacy IN ('public', 'followers', 'private')
+                ");
+                $pdo->exec("
+                    UPDATE users u
+                    JOIN social_profiles sp ON sp.user_id = u.id
+                    SET u.profile_visibility = 'private'
+                    WHERE sp.privacy IS NULL OR sp.privacy NOT IN ('public', 'followers', 'private')
+                ");
+            } else {
+                $pdo->exec("
+                    UPDATE users
+                    SET profile_visibility = (
+                        SELECT sp.privacy FROM social_profiles sp
+                        WHERE sp.user_id = users.id
+                    )
+                    WHERE EXISTS (
+                        SELECT 1 FROM social_profiles sp
+                        WHERE sp.user_id = users.id
+                          AND sp.privacy IN ('public', 'followers', 'private')
+                    )
+                ");
+                $pdo->exec("
+                    UPDATE users
+                    SET profile_visibility = 'private'
+                    WHERE EXISTS (
+                        SELECT 1 FROM social_profiles sp
+                        WHERE sp.user_id = users.id
+                          AND (sp.privacy IS NULL OR sp.privacy NOT IN ('public', 'followers', 'private'))
+                    )
+                ");
             }
         }
     }

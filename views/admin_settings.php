@@ -48,6 +48,15 @@
                             <label class="form-label"><?= t('site_tagline') ?></label>
                             <input type="text" name="site_tagline" class="form-control" value="<?= escape($config['site_tagline'] ?? '') ?>">
                         </div>
+                        <div class="mb-3">
+                            <label class="form-label"><?= t('app_url') ?></label>
+                            <input type="url" name="app_url" class="form-control" placeholder="https://forum.example.com" value="<?= escape($config['app_url'] ?? ($config['base_url'] ?? '')) ?>">
+                            <div class="form-text"><?= t('app_url_hint') ?></div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label"><?= t('base_path') ?></label>
+                            <input type="text" name="base_path" class="form-control" placeholder="/forum" value="<?= escape($config['base_path'] ?? '') ?>">
+                        </div>
                         <div class="form-check form-switch">
                             <input type="hidden" name="attachments_enabled" value="0">
                             <input class="form-check-input" type="checkbox" name="attachments_enabled" value="1" id="attachments_enabled" <?= !empty($config['attachments_enabled']) ? 'checked' : '' ?>>

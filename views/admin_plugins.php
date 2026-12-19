@@ -5,13 +5,25 @@
             <h1 class="page-title"><?= t('plugin_manager') ?></h1>
             <p class="page-subtitle"><?= t('plugins') ?></p>
         </div>
-        <div class="page-actions">
+        <div class="page-actions d-flex gap-2">
+            <form method="POST" class="d-inline">
+                <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
+                <button type="submit" name="toggle_safe_mode" value="1" class="btn btn-outline-warning">
+                    <i class="fas fa-life-ring"></i> <?= is_file(__DIR__ . '/../data/.safe_mode') ? 'Disable plugin recovery mode' : 'Enable plugin recovery mode' ?>
+                </button>
+            </form>
             <a href="<?= url('admin_catalog') ?>?type=plugin" class="btn btn-outline-primary">
                 <i class="fas fa-store"></i> <?= t('browse_catalog') ?>
             </a>
         </div>
     </div>
 
+    <?php if (defined('BB_SAFE_MODE') && BB_SAFE_MODE): ?>
+        <div class="alert alert-warning">
+            <i class="fas fa-life-ring me-1"></i>
+            Plugin recovery mode is active: plugins are not loaded. Disable or remove the problematic plugin, then turn recovery mode off.
+        </div>
+    <?php endif; ?>
     <?php if ($adminPluginSuccess): ?>
         <div class="alert alert-success alert-dismissible fade show" role="alert">
             <i class="fas fa-check-circle me-1"></i> <?= escape($adminPluginSuccess) ?>

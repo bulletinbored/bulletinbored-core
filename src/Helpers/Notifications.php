@@ -4,6 +4,63 @@
  * Notification and email functions.
  */
 
+/**
+ * Load the full thread row (with author profile visibility) for access checks.
+ */
+function bb_notification_thread_context(PDO $pdo, int $threadId, array $fallback = []): ?array
+{
+    if ($threadId <= 0) {
+        return null;
+    }
+    try {
+        $profileAsk = bb_profile_visibility_select('u');
+        $stmt = $pdo->prepare("SELECT t.*, u.username AS author, u.avatar AS author_avatar, {$profileAsk} FROM threads t LEFT JOIN users u ON u.id = t.user_id WHERE t.id = ?");
+        $stmt->execute([$threadId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (is_array($row)) {
+            return $row;
+        }
+    } catch (\Throwable $e) {
+        error_log('bb_notification_thread_context: ' . $e->getMessage());
+    }
+    return $fallback !== [] ? $fallback : null;
+}
+
+/**
+ * Remove reply/mention notifications for users who can no longer view a thread.
+ */
+function bb_prune_thread_notifications(PDO $pdo, int $threadId, ?array $thread = null): int
+{
+    if ($threadId <= 0) {
+        return 0;
+    }
+    $thread = $thread ?? bb_notification_thread_context($pdo, $threadId);
+    if ($thread === null) {
+        return 0;
+    }
+    try {
+        $stmt = $pdo->prepare("SELECT id, user_id, link FROM notifications WHERE type IN ('reply', 'mention') AND link LIKE ?");
+        $stmt->execute(['%/thread/' . $threadId . '%']);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (\Throwable $e) {
+        return 0;
+    }
+    $removed = 0;
+    foreach ($rows as $row) {
+        $link = (string)($row['link'] ?? '');
+        if (!preg_match('~/thread/' . $threadId . '(?:[-/?#]|$)~', $link)) {
+            continue;
+        }
+        if (!bb_can_view_thread($thread, (int)$row['user_id'])) {
+            try {
+                $pdo->prepare("DELETE FROM notifications WHERE id = ?")->execute([$row['id']]);
+                $removed++;
+            } catch (\Throwable $e) {}
+        }
+    }
+    return $removed;
+}
+
 function notify_thread_reply($thread, int $authorId, string $content, int $postId = 0, int $postPage = 1, int $extraRecipientId = 0): void
 {
     $pdo = App::getInstance()->pdo;
@@ -12,6 +69,10 @@ function notify_thread_reply($thread, int $authorId, string $content, int $postI
     }
     $threadId = (int)($thread['id'] ?? 0);
     if ($threadId <= 0) {
+        return;
+    }
+    $thread = bb_notification_thread_context($pdo, $threadId, $thread);
+    if ($thread === null) {
         return;
     }
     $title = $thread['title'] ?? '';
@@ -43,7 +104,14 @@ function notify_thread_reply($thread, int $authorId, string $content, int $postI
         $recipients[$extraRecipientId] = true;
     }
 
-    $ids = array_keys($recipients);
+    // Never notify a user who is not allowed to see the thread (for example
+    // after it was switched to private/followers-only).
+    $ids = [];
+    foreach (array_keys($recipients) as $recipientId) {
+        if (bb_can_view_thread($thread, (int)$recipientId)) {
+            $ids[] = (int)$recipientId;
+        }
+    }
     if (empty($ids)) {
         return;
     }
@@ -83,7 +151,8 @@ function notify_thread_reply($thread, int $authorId, string $content, int $postI
             $ins->execute([$uid, $subject, $body, $link, $now]);
         } catch (Throwable $e) {}
         if ($emailEnabled && !empty($byId[$uid]['email'])) {
-            send_email($byId[$uid]['email'], $subject, $body);
+            queue_email($byId[$uid]['email'], $subject, $body);
+            bb_schedule_email_queue_processing();
         }
     }
 }
@@ -123,6 +192,11 @@ function notify_mentioned_users($pdo, $content, $threadId, $threadTitle, $author
         return 0;
     }
 
+    $threadContext = bb_notification_thread_context($pdo, $threadId);
+    if ($threadContext === null) {
+        return 0;
+    }
+    $threadTitle = (string)($threadContext['title'] ?? $threadTitle);
     $threadLink = url('thread', ['id' => $threadId, 'slug' => slugify($threadTitle)], true);
     $subject = t('mentioned_subject', ['title' => $threadTitle]);
     $now = date('Y-m-d H:i:s');
@@ -142,6 +216,9 @@ function notify_mentioned_users($pdo, $content, $threadId, $threadTitle, $author
         if ($authorId > 0 && $userId === $authorId) {
             continue;
         }
+        if (!bb_can_view_thread($threadContext, $userId)) {
+            continue;
+        }
         $body = t('mentioned_body', [
             'username' => escape($user['username'] ?? $username),
             'author' => escape($authorName),
@@ -154,7 +231,8 @@ function notify_mentioned_users($pdo, $content, $threadId, $threadTitle, $author
         } catch (Throwable $e) {
         }
         if ($emailEnabled && !empty($user['email'])) {
-            send_email($user['email'], $subject, $body);
+            queue_email($user['email'], $subject, $body);
+            bb_schedule_email_queue_processing();
         }
     }
     return $created;

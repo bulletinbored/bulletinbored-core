@@ -1,7 +1,10 @@
 <?php
 
+require_once __DIR__ . '/../../../lib/DefaultRoles.php';
+
 function handle_admin_roles_get(): \Bulletin\Response|bool
 {
+    bb_require_permission('roles.manage');
     include __DIR__ . '/../../../views/admin_roles.php';
     return true;
 }
@@ -9,6 +12,7 @@ function handle_admin_roles_get(): \Bulletin\Response|bool
 function handle_admin_roles_action_post(): \Bulletin\Response|bool
 {
     $pdo = App::getInstance()->pdo;
+    bb_require_permission('roles.manage');
 
     if (!csrf_validate_request()) {
         throw new \Bulletin\ForbiddenException('CSRF token invalid');
@@ -19,7 +23,7 @@ function handle_admin_roles_action_post(): \Bulletin\Response|bool
     $roleAction = $_POST['do'] ?? '';
     if ($roleAction === 'create') {
         $roleName = validate_input($_POST['role_name'] ?? '');
-        $permissions = $_POST['permissions'] ?? [];
+        $permissions = bb_normalize_role_permissions((array)($_POST['permissions'] ?? []));
         if ($roleName !== '') {
             $pdo->prepare("INSERT INTO roles (name, permissions) VALUES (?, ?)")
                 ->execute([$roleName, json_encode($permissions)]);
@@ -27,7 +31,7 @@ function handle_admin_roles_action_post(): \Bulletin\Response|bool
         }
     } elseif ($roleAction === 'update') {
         $roleId = (int)($_POST['role_id'] ?? 0);
-        $permissions = $_POST['permissions'] ?? [];
+        $permissions = bb_normalize_role_permissions((array)($_POST['permissions'] ?? []));
         if ($roleId > 0) {
             $pdo->prepare("UPDATE roles SET permissions = ? WHERE id = ?")
                 ->execute([json_encode($permissions), $roleId]);
@@ -45,6 +49,7 @@ function handle_admin_roles_action_post(): \Bulletin\Response|bool
 
 function handle_admin_users_get(): \Bulletin\Response|bool
 {
+    bb_require_permission('users.edit');
     include __DIR__ . '/../../../views/admin_users.php';
     return true;
 }
@@ -52,6 +57,7 @@ function handle_admin_users_get(): \Bulletin\Response|bool
 function handle_admin_user_edit(string $method, array $params = []): \Bulletin\Response|bool
 {
     $pdo = App::getInstance()->pdo;
+    bb_require_permission('users.edit');
 
     $editUserId = (int)($params['id'] ?? $_GET['id'] ?? 0);
     if ($editUserId <= 0) {
@@ -75,6 +81,18 @@ function handle_admin_user_edit(string $method, array $params = []): \Bulletin\R
         $newRole = $_POST['role'] ?? 'user';
         $newStatus = $_POST['status'] ?? 'active';
         $newPassword = $_POST['password'] ?? '';
+
+        // Editing a user's basic fields must not allow privilege escalation or
+        // account lockout through the generic users.edit permission alone.
+        if ($newRole !== (string)($editUser['role'] ?? 'user')) {
+            bb_require_permission('roles.manage');
+        }
+        if ($newRole === 'admin' && !is_admin()) {
+            throw new \Bulletin\ForbiddenException('Only administrators can grant the admin role');
+        }
+        if ($newStatus !== (string)($editUser['status'] ?? 'active')) {
+            bb_require_permission('users.ban');
+        }
         if ($newUsername !== '' && !empty(validate_username_length($newUsername))) {
             $_SESSION['admin_user_error'] = 'Username is too long (maximum ' . BB_USERNAME_MAX_LENGTH . ' characters)';
             return redirect(url('admin_user_edit', ['id' => $editUserId]));
@@ -144,6 +162,7 @@ function handle_admin_user_edit(string $method, array $params = []): \Bulletin\R
 function handle_admin_create_user_post(): \Bulletin\Response|bool
 {
     $pdo = App::getInstance()->pdo;
+    bb_require_permission('users.create');
 
     if (!csrf_validate_request()) {
         throw new \Bulletin\ForbiddenException('CSRF token invalid');
@@ -203,14 +222,18 @@ function handle_admin_create_user_post(): \Bulletin\Response|bool
         $pdo->prepare("INSERT INTO email_verifications (user_id, token, expires_at) VALUES (?, ?, ?)")
             ->execute([$userId, password_hash($token, PASSWORD_DEFAULT), $expires]);
 
-        $verifyLink = url('verify_email', ['token' => $token], true);
-        $subject = 'Confirm your email';
-        $body = '<p>Hello '.escape($username).',</p>
-                <p>Your account has been created. Please click the button below to confirm your email address:</p>
-                <p style="text-align:center;"><a class="btn" href="'.$verifyLink.'">Verify Email</a></p>
-                <p>Or copy this link: <br><code>'.$verifyLink.'</code></p>
-                <p>This link expires in 24 hours.</p>';
-        send_email($email, $subject, $body);
+        $verifyLink = bb_canonical_absolute_url('verify_email', ['token' => $token]);
+        if ($verifyLink !== null) {
+            $subject = t('verify_email_subject');
+            $body = '<p>Hello '.escape($username).',</p>
+                    <p>Your account has been created. Please click the button below to confirm your email address:</p>
+                    <p style="text-align:center;"><a class="btn" href="'.$verifyLink.'">'.escape(t('verify_email_button')).'</a></p>
+                    <p>Or copy this link: <br><code>'.$verifyLink.'</code></p>
+                    <p>'.escape(t('verify_email_expiry')).'</p>';
+            queue_email($email, $subject, $body);
+        } else {
+            error_log('Admin create user: app_url is not configured, verification email not sent');
+        }
     }
 
     notify_admin_new_user($username, $email);
@@ -227,6 +250,7 @@ function handle_admin_create_user_post(): \Bulletin\Response|bool
 function handle_admin_disconnect_user_post(): \Bulletin\Response|bool
 {
     $pdo = App::getInstance()->pdo;
+    bb_require_permission('users.edit');
 
     if (!csrf_validate_request()) {
         throw new \Bulletin\ForbiddenException('CSRF token invalid');
@@ -256,6 +280,7 @@ function handle_admin_disconnect_user_post(): \Bulletin\Response|bool
 function handle_delete_user_post(): \Bulletin\Response|bool
 {
     $pdo = App::getInstance()->pdo;
+    bb_require_permission('users.delete');
 
     if (!csrf_validate_request()) {
         throw new \Bulletin\ForbiddenException('CSRF token invalid');
@@ -285,6 +310,7 @@ function handle_delete_user_post(): \Bulletin\Response|bool
 function handle_unban_user_post(): \Bulletin\Response|bool
 {
     $pdo = App::getInstance()->pdo;
+    bb_require_permission('users.ban');
 
     if (!csrf_validate_request()) {
         throw new \Bulletin\ForbiddenException('CSRF token invalid');
@@ -303,6 +329,7 @@ function handle_unban_user_post(): \Bulletin\Response|bool
 function handle_ban_user_post(): \Bulletin\Response|bool
 {
     $pdo = App::getInstance()->pdo;
+    bb_require_permission('users.ban');
 
     if (!csrf_validate_request()) {
         throw new \Bulletin\ForbiddenException('CSRF token invalid');
@@ -321,6 +348,7 @@ function handle_ban_user_post(): \Bulletin\Response|bool
 function handle_suspend_user_post(): \Bulletin\Response|bool
 {
     $pdo = App::getInstance()->pdo;
+    bb_require_permission('users.suspend');
 
     if (!csrf_validate_request()) {
         throw new \Bulletin\ForbiddenException('CSRF token invalid');

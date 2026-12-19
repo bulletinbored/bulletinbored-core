@@ -132,10 +132,9 @@ function repo_archive_urls(string $repoUrl, ?string $tag): array
         $owner = $m[1];
         $name = $m[2];
         if ($tag) {
+            // Never silently install a branch instead of the requested tag.
             return [
                 "https://github.com/{$owner}/{$name}/archive/refs/tags/{$tag}.zip",
-                "https://github.com/{$owner}/{$name}/archive/refs/heads/main.zip",
-                "https://github.com/{$owner}/{$name}/archive/refs/heads/master.zip",
             ];
         }
         return [

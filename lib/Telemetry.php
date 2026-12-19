@@ -8,8 +8,8 @@
  * install_id generated at install time (never derived from the domain, IP or
  * any host data). No content, users or personal data are ever transmitted.
  *
- * Enabled by default (opt-out) via config "telemetry". When disabled, no
- * network call is ever made. Every failure is swallowed: telemetry must never
+ * Opt-in: only enabled when config "telemetry" is explicitly true. When
+ * missing or disabled, no network call is ever made. Every failure is swallowed: telemetry must never
  * break or noticeably slow down the forum.
  */
 require_once __DIR__ . '/AtomicFile.php';
@@ -78,10 +78,10 @@ class Telemetry
 
     public function isEnabled(): bool
     {
-        // Opt-out: telemetry is on unless explicitly disabled. Defaulting to
-        // true also covers installations upgraded from a release that did not
-        // have the "telemetry" key yet.
-        return (bool)($this->config['telemetry'] ?? true);
+        // Opt-in: missing key means disabled, including upgraded installations.
+        return ($this->config['telemetry'] ?? false) === true
+            || ($this->config['telemetry'] ?? 0) === 1
+            || ($this->config['telemetry'] ?? '') === '1';
     }
 
     public function endpoint(): string

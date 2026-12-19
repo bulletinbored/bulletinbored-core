@@ -53,10 +53,6 @@ if ($dbDriver === 'mysql') {
     } catch (Throwable $e) {}
 
     try {
-        $pdo->exec("ALTER DATABASE `{$config['db_name']}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-    } catch (PDOException $e) {}
-
-    try {
         $pdo->exec("SET SESSION sql_mode = (SELECT REPLACE(@@sql_mode, 'ONLY_FULL_GROUP_BY', ''))");
     } catch (PDOException $e) {}
 
@@ -100,5 +96,6 @@ if (!$db->table('users')->where('role', 'admin')->exists()) {
         'username' => $adminUser,
         'password' => password_hash($adminPassword, PASSWORD_DEFAULT),
         'role' => 'admin',
+        'email_verified' => 1,
     ]);
 }

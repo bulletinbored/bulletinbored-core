@@ -122,7 +122,8 @@ class UpdateFetcher
         if (!is_dir($dir)) {
             mkdir($dir, 0755, true);
         }
-        file_put_contents($this->cachePath, json_encode($cache, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        require_once __DIR__ . '/AtomicFile.php';
+        AtomicFile::write($this->cachePath, json_encode($cache, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE), 0644, true);
     }
 
     private function getCachedVersion(string $type, ?string $name = null): ?string

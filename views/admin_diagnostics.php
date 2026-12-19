@@ -88,6 +88,30 @@
 
     <div class="card shadow mb-4">
         <div class="card-header">
+            <h5 class="card-title mb-0"><i class="fas fa-paperclip me-2"></i><?= t('orphan_uploads') ?></h5>
+        </div>
+        <div class="card-body">
+            <?php if (!empty($cleanupMessage)): ?>
+                <div class="alert alert-success"><?= escape($cleanupMessage) ?></div>
+            <?php endif; ?>
+            <p>
+                <?= t('orphan_uploads_preview') ?>: <strong><?= count($orphanUploads['files'] ?? []) ?></strong> file,
+                <strong><?= number_format((int)($orphanUploads['bytes'] ?? 0)) ?></strong> bytes
+                <?php if (!empty($orphanUploads['rows'])): ?>, <strong><?= count($orphanUploads['rows']) ?></strong> dangling rows<?php endif; ?>.
+            </p>
+            <?php if (!empty($orphanUploads['files'])): ?>
+                <form method="POST" action="<?= url('admin_diagnostics') ?>">
+                    <?= csrf_field() ?>
+                    <button type="submit" name="cleanup_uploads" value="1" class="btn btn-outline-danger btn-sm" data-confirm="<?= t('delete_confirm') ?>">
+                        <i class="fas fa-broom me-1"></i><?= t('cleanup_orphan_uploads') ?>
+                    </button>
+                </form>
+            <?php endif; ?>
+        </div>
+    </div>
+
+    <div class="card shadow mb-4">
+        <div class="card-header">
             <h5 class="card-title mb-0"><i class="fas fa-clipboard-list me-2"></i><?= t('recommendations') ?></h5>
         </div>
         <div class="card-body">

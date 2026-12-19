@@ -23,7 +23,7 @@ function test_validate_input_trims(): Test
 {
     $t = new Test('Text - validate_input()');
     $t->assertEquals('Trims whitespace', 'hello', validate_input('  hello  '));
-    $t->assertEquals('Stripslashes', "It's", validate_input("It\\'s"));
+    $t->assertEquals('Keeps backslashes intact', "It\\'s", validate_input("It\\'s"));
     $t->assertEquals('Handles array', ['a', 'b'], validate_input(['  a  ', '  b  ']));
     return $t;
 }

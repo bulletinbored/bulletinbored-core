@@ -107,10 +107,10 @@ $stats       = $profileStats ?? ['threads' => 0, 'posts' => 0];
                     <article class="discussion discussion-compact">
                         <div class="discussion-main">
                             <div class="discussion-top">
-                                <?php if (($item['status'] ?? '') === 'sticky'): ?>
+                                <?php if (bb_thread_is_sticky($item)): ?>
                                     <span class="pill pill-sticky"><i class="fas fa-thumbtack"></i><?= t('sticky') ?></span>
                                 <?php endif; ?>
-                                <?php if (($item['status'] ?? '') === 'locked'): ?>
+                                <?php if (bb_thread_is_locked($item)): ?>
                                     <span class="pill pill-locked"><i class="fas fa-lock"></i><?= t('locked') ?></span>
                                 <?php endif; ?>
                             </div>

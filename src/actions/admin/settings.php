@@ -3,6 +3,7 @@
 function handle_admin_settings_post(): \Bulletin\Response|string|null
 {
     global $config;
+    bb_require_permission('settings.manage');
 
     if (!csrf_validate_request()) {
         $_SESSION['settings_error'] = 'CSRF token invalid';
@@ -26,6 +27,18 @@ function handle_admin_settings_post(): \Bulletin\Response|string|null
     $allowCatalogOnly = !empty($_POST['allow_catalog_only']) ? 1 : 0;
     $pluginVerifyFiles = !empty($_POST['plugin_verify_files']) ? 1 : 0;
     $telemetry = !empty($_POST['telemetry']) ? 1 : 0;
+    $appUrl = trim((string)($_POST['app_url'] ?? ($config['app_url'] ?? $config['base_url'] ?? '')));
+    $basePath = trim((string)($_POST['base_path'] ?? ($config['base_path'] ?? '')));
+    if ($appUrl !== '' && (!bb_is_valid_http_url($appUrl) || !preg_match('#^https?://#i', $appUrl))) {
+        $_SESSION['settings_error'] = 'Application URL must be a valid http(s) URL';
+        return redirect(url('admin_settings'));
+    }
+    $appUrl = $appUrl !== '' ? rtrim($appUrl, '/') : '';
+    $basePath = $basePath !== '' ? '/' . trim($basePath, '/') : '';
+    if ($appUrl !== '' && $basePath === '') {
+        $basePath = rtrim((string)(parse_url($appUrl, PHP_URL_PATH) ?: ''), '/');
+        if ($basePath === '/') { $basePath = ''; }
+    }
 
     $config['site_name'] = $siteName;
     $config['site_tagline'] = $siteTagline;
@@ -40,6 +53,8 @@ function handle_admin_settings_post(): \Bulletin\Response|string|null
     $config['allow_catalog_only'] = $allowCatalogOnly;
     $config['plugin_verify_files'] = $pluginVerifyFiles;
     $config['telemetry'] = $telemetry;
+    $config['app_url'] = $appUrl;
+    $config['base_path'] = $basePath;
 
     if (isset($_POST['remove_logo'])) {
         $config['site_logo'] = '';
@@ -48,7 +63,12 @@ function handle_admin_settings_post(): \Bulletin\Response|string|null
         $config['site_favicon'] = '';
     }
 
-    file_put_contents(__DIR__ . '/../../../config.json', json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE), LOCK_EX);
+    if (!ConfigManager::save($config)) {
+        $_SESSION['settings_error'] = 'Failed to save settings: check config.json permissions and disk space';
+        header('Cache-Control: no-store');
+        include __DIR__ . '/../../../views/admin_settings.php';
+        return null;
+    }
     $_SESSION['settings_saved'] = true;
     header('Cache-Control: no-store');
     include __DIR__ . '/../../../views/admin_settings.php';
@@ -58,6 +78,7 @@ function handle_admin_settings_post(): \Bulletin\Response|string|null
 function handle_admin_settings_get(): \Bulletin\Response|bool
 {
     global $config;
+    bb_require_permission('settings.manage');
     include __DIR__ . '/../../../views/admin_settings.php';
     return true;
 }
@@ -65,6 +86,7 @@ function handle_admin_settings_get(): \Bulletin\Response|bool
 function handle_admin_upload_site_image(): \Bulletin\Response|bool
 {
     global $config;
+    bb_require_permission('settings.manage');
 
     if (!csrf_validate_request()) {
         return \Bulletin\Response::json(['ok' => false, 'error' => 'CSRF token invalid'], 403);
@@ -106,12 +128,14 @@ function handle_admin_upload_site_image(): \Bulletin\Response|bool
 
 function handle_admin_get_images(): \Bulletin\Response|bool
 {
+    bb_require_permission('settings.manage');
     $images = get_uploaded_images();
     return \Bulletin\Response::json(['ok' => true, 'images' => $images]);
 }
 
 function handle_admin_smtp_get(): \Bulletin\Response|bool
 {
+    bb_require_permission('settings.manage');
     include __DIR__ . '/../../../views/admin_smtp.php';
     return true;
 }
@@ -119,6 +143,7 @@ function handle_admin_smtp_get(): \Bulletin\Response|bool
 function handle_admin_smtp_post(): \Bulletin\Response|string|null
 {
     global $config;
+    bb_require_permission('settings.manage');
 
     if (!csrf_validate_request()) {
         return 'CSRF token invalid';
@@ -161,7 +186,10 @@ function handle_admin_smtp_post(): \Bulletin\Response|string|null
     $config['mail_from_name'] = trim($_POST['mail_from_name'] ?? ($config['mail_from_name'] ?? ''));
     $config['notify_admin_email'] = trim($_POST['notify_admin_email'] ?? ($config['notify_admin_email'] ?? ''));
 
-    file_put_contents(__DIR__ . '/../../../config.json', json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+    if (!ConfigManager::save($config)) {
+        $_SESSION['smtp_test_error'] = 'Failed to save SMTP settings: check config.json permissions and disk space';
+        return redirect(url('admin_smtp'));
+    }
     $_SESSION['smtp_saved'] = true;
     return redirect(url('admin_smtp'));
 

@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/../../lib/Totp.php';
+
 function handle_users_action(string $action, string $method): \Bulletin\Response|bool
 {
     switch ($action) {
@@ -37,15 +39,22 @@ function handle_login(string $method): \Bulletin\Response|bool
 
     if ($method === 'POST') {
         if (!csrf_validate_request()) {
-            $error = 'CSRF token invalid';
+            $error = t('csrf_invalid');
             log_security_event('csrf_fail', ['action' => 'login']);
             include __DIR__ . '/../../views/login.php';
             return true;
         }
 
-        $rlKey = rate_limit_client_ip() . '|' . ($_POST['username'] ?? '');
-        if (!rate_limit('login', 5, 900, $rlKey)) {
-            $error = 'Too many login attempts. Please try again later.';
+        $normalizedUsername = strtolower(trim((string)($_POST['username'] ?? '')));
+        $accountKey = $normalizedUsername !== '' ? $normalizedUsername : 'empty';
+        // Combined IP+account plus independent IP-only and account-only
+        // buckets: distributed guessing is capped per IP and targeted
+        // guessing is capped per account regardless of source address.
+        $rlKey = rate_limit_client_ip() . '|' . $normalizedUsername;
+        if (!rate_limit('login', 5, 900, $rlKey)
+            || !rate_limit('login_ip', 20, 900)
+            || !rate_limit('login_account', 10, 900, $accountKey)) {
+            $error = t('too_many_login_attempts');
             include __DIR__ . '/../../views/login.php';
             return true;
         }
@@ -85,6 +94,42 @@ function handle_login(string $method): \Bulletin\Response|bool
                 $error = 'user_suspended';
             } elseif (empty($user['email_verified'])) {
                 $error = 'email_not_verified';
+            } elseif (!empty($user['totp_enabled']) && !empty($user['totp_secret'])) {
+                $totpCode = trim((string)($_POST['totp_code'] ?? ''));
+                if ($totpCode === '') {
+                    $error = 'totp_required';
+                } elseif (!Totp::verify((string)$user['totp_secret'], $totpCode)) {
+                    $error = 'totp_invalid';
+                    log_security_event('login_totp_failed', ['username' => $username]);
+                }
+                if ($error === '') {
+                    // 2FA succeeded: continue with the normal login below.
+                    $_SESSION['user_id'] = $user['id'];
+                    $_SESSION['user_role'] = $user['role'];
+                    $_SESSION['username'] = $user['username'];
+                    $_SESSION['email'] = $user['email'] ?? '';
+                    $_SESSION['avatar'] = $user['avatar'] ?? '';
+                    $_SESSION['user_status'] = $user['status'];
+                    $_SESSION['user_suspension_time'] = $user['suspension_time'] ?? 0;
+                    $_SESSION['session_version'] = (int)($user['session_version'] ?? 1);
+                    session_regenerate_id(true);
+                    if ($user['status'] === 'suspended' && !empty($user['suspension_time']) && time() >= $user['suspension_time']) {
+                        $pdo->prepare("UPDATE users SET status = 'active', suspension_time = 0, session_version = COALESCE(session_version, 0) + 1 WHERE id = ?")
+                            ->execute([$user['id']]);
+                        $versionStmt = $pdo->prepare("SELECT session_version FROM users WHERE id = ?");
+                        $versionStmt->execute([$user['id']]);
+                        $_SESSION['session_version'] = (int)$versionStmt->fetchColumn();
+                        $_SESSION['user_status'] = 'active';
+                        $_SESSION['user_suspension_time'] = 0;
+                    }
+                    if (isset($pluginManager)) {
+                        $pluginManager->runHook('auth_after_login', $user['id'], $user);
+                    }
+                    session_write_close();
+                    return redirect(url('home'));
+                }
+                include __DIR__ . '/../../views/login.php';
+                return true;
             } else {
                 $_SESSION['user_id'] = $user['id'];
                 $_SESSION['user_role'] = $user['role'];
@@ -116,7 +161,7 @@ function handle_login(string $method): \Bulletin\Response|bool
                 return redirect(url('home'));
             }
         } else {
-            $error = 'Invalid credentials';
+            $error = t('invalid_credentials');
             log_security_event('login_failed', ['username' => $username]);
             if (isset($pluginManager)) {
                 $pluginManager->runHook('auth_login_failed', $username);
@@ -135,13 +180,13 @@ function handle_register(string $method): \Bulletin\Response|bool
 
     if ($method === 'POST') {
         if (!csrf_validate_request()) {
-            $error = 'CSRF token invalid';
+            $error = t('csrf_invalid');
             include __DIR__ . '/../../views/register.php';
             return true;
         }
 
         if (!rate_limit('register', 5, 3600)) {
-            $error = 'Too many registration attempts. Please try again later.';
+            $error = t('too_many_registrations');
             include __DIR__ . '/../../views/register.php';
             return true;
         }
@@ -150,7 +195,7 @@ function handle_register(string $method): \Bulletin\Response|bool
         $password = $_POST['password'] ?? '';
 
         if ($username === '' || $password === '') {
-            $error = 'Username and password are required';
+            $error = t('username_password_required');
             include __DIR__ . '/../../views/register.php';
             return true;
         }
@@ -158,7 +203,7 @@ function handle_register(string $method): \Bulletin\Response|bool
         $nameErrors = validate_username_length($username);
         if (!empty($nameErrors)) {
             $error = $nameErrors[0] === 'username_too_long'
-                ? 'Username is too long (maximum ' . BB_USERNAME_MAX_LENGTH . ' characters)'
+                ? t('username_too_long', ['max' => BB_USERNAME_MAX_LENGTH])
                 : t($nameErrors[0]);
             include __DIR__ . '/../../views/register.php';
             return true;
@@ -175,7 +220,7 @@ function handle_register(string $method): \Bulletin\Response|bool
         $existsStmt->execute([$username]);
         $exists = $existsStmt->fetchColumn();
         if ($exists > 0) {
-            $error = 'Username already taken';
+            $error = t('username_taken');
             include __DIR__ . '/../../views/register.php';
             return true;
         }
@@ -204,14 +249,20 @@ function handle_register(string $method): \Bulletin\Response|bool
             $pdo->prepare("INSERT INTO email_verifications (user_id, token, token_hash, expires_at) VALUES (?, ?, ?, ?)")
                 ->execute([$userId, password_hash($token, PASSWORD_DEFAULT), hash('sha256', $token), $expires]);
 
-            $verifyLink = url('verify_email', ['token' => $token], true);
-            $subject = 'Confirm your email';
+            $verifyLink = bb_canonical_absolute_url('verify_email', ['token' => $token]);
+            if ($verifyLink === null) {
+                error_log('Registration: app_url is not configured, verification email not sent');
+                $verifyLink = '';
+            }
+            $subject = t('verify_email_subject');
             $body = '<p>Hello '.escape($username).',</p>
-                    <p>Thank you for registering! Please click the button below to confirm your email address:</p>
-                    <p style="text-align:center;"><a class="btn" href="'.$verifyLink.'">Verify Email</a></p>
-                    <p>Or copy this link: <br><code>'.$verifyLink.'</code></p>
-                    <p>This link expires in 24 hours.</p>';
-            send_email($email, $subject, $body);
+                    <p>'.escape(t('verify_email_intro')).'</p>
+                    <p style="text-align:center;"><a class="btn" href="'.$verifyLink.'">'.escape(t('verify_email_button')).'</a></p>
+                    <p>'.escape(t('verify_email_copy')).' <br><code>'.$verifyLink.'</code></p>
+                    <p>'.escape(t('verify_email_expiry')).'</p>';
+            if ($verifyLink !== '') {
+                queue_email($email, $subject, $body);
+            }
         }
 
         notify_admin_new_user($username, $email);
@@ -233,7 +284,7 @@ function handle_register(string $method): \Bulletin\Response|bool
 function handle_logout_others_post(): \Bulletin\Response|bool
 {
     if (!csrf_validate_request()) {
-        throw new \Bulletin\ForbiddenException('CSRF token invalid');
+        throw new \Bulletin\ForbiddenException(t('csrf_invalid'));
     }
 
     $userId = (int)($_SESSION['user_id'] ?? 0);
@@ -241,7 +292,7 @@ function handle_logout_others_post(): \Bulletin\Response|bool
         return redirect(url('login'));
     }
     if (!rate_limit('logout_others', 5, 3600, (string)$userId)) {
-        throw new \Bulletin\TooManyRequestsException('Too many requests. Please try again later.');
+        throw new \Bulletin\TooManyRequestsException(t('too_many_requests'));
     }
 
     $pdo = App::getInstance()->pdo;
@@ -337,13 +388,16 @@ function handle_profile(array $params = []): \Bulletin\Response|bool
         $audience = bb_plugin_audience_sql('t', $viewerId, null);
         $audienceSql = $audience !== null ? ' AND ' . $audience['sql'] : '';
         $audienceParams = $audience['params'] ?? [];
+        $stickyOrder = (function_exists('bb_thread_flags_supported') && bb_thread_flags_supported($pdo))
+            ? "(CASE WHEN t.is_sticky = 1 OR t.status = 'sticky' THEN 0 ELSE 1 END) ASC"
+            : "(CASE WHEN t.status = 'sticky' THEN 0 ELSE 1 END) ASC";
         $userThreadsStmt = $pdo->prepare("
             SELECT t.*, u.username as author
             FROM threads t
             JOIN users u ON t.user_id = u.id
             WHERE t.user_id = ? AND t.status IN ('visible', 'sticky', 'locked')
               AND {$visibility['sql']}{$audienceSql}
-            ORDER BY (t.status = 'sticky') DESC, t.created_at DESC
+            ORDER BY {$stickyOrder}, t.created_at DESC
             LIMIT 20
         ");
         $userThreadsStmt->execute(array_merge([$profileUser['id']], $visibility['params'], $audienceParams));
@@ -377,12 +431,42 @@ function handle_edit_profile(string $method): \Bulletin\Response|bool
 
     if ($method === 'POST') {
         if (!csrf_validate_request()) {
-            $_SESSION['profile_error'] = 'CSRF token invalid';
+            $_SESSION['profile_error'] = t('csrf_invalid');
             return redirect(url('edit_profile'));
         }
 
         if (!rate_limit('edit_profile', 20, 3600, (string)($_SESSION['user_id'] ?? 0))) {
-            $_SESSION['profile_error'] = 'You are updating your profile too fast. Please try again later.';
+            $_SESSION['profile_error'] = t('too_many_profile_updates');
+            return redirect(url('edit_profile'));
+        }
+
+        if (isset($_POST['totp_action'])) {
+            $totpAction = (string)$_POST['totp_action'];
+            $password = (string)($_POST['totp_password'] ?? '');
+            $stmt = $pdo->prepare("SELECT password, totp_secret FROM users WHERE id = ?");
+            $stmt->execute([$_SESSION['user_id']]);
+            $me = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
+            if (empty($me['password']) || !password_verify($password, (string)$me['password'])) {
+                $_SESSION['profile_error'] = t('password_incorrect');
+                return redirect(url('edit_profile'));
+            }
+            if ($totpAction === 'enable') {
+                $pendingSecret = (string)($_SESSION['totp_setup_secret'] ?? '');
+                $code = trim((string)($_POST['totp_code'] ?? ''));
+                if ($pendingSecret === '' || !Totp::verify($pendingSecret, $code)) {
+                    $_SESSION['profile_error'] = t('totp_invalid');
+                    return redirect(url('edit_profile'));
+                }
+                $pdo->prepare("UPDATE users SET totp_secret = ?, totp_enabled = 1 WHERE id = ?")
+                    ->execute([$pendingSecret, $_SESSION['user_id']]);
+                unset($_SESSION['totp_setup_secret']);
+                $_SESSION['profile_success'] = t('totp_enabled');
+            } elseif ($totpAction === 'disable') {
+                $pdo->prepare("UPDATE users SET totp_secret = NULL, totp_enabled = 0 WHERE id = ?")
+                    ->execute([$_SESSION['user_id']]);
+                unset($_SESSION['totp_setup_secret']);
+                $_SESSION['profile_success'] = t('totp_disabled');
+            }
             return redirect(url('edit_profile'));
         }
 
@@ -404,12 +488,12 @@ function handle_edit_profile(string $method): \Bulletin\Response|bool
             $mime = $finfo->file($_FILES['avatar']['tmp_name']);
 
             if (!in_array($mime, $allowed)) {
-                $_SESSION['avatar_upload_error'] = 'Invalid file type. Allowed: JPG, PNG, GIF, WebP.';
+                $_SESSION['avatar_upload_error'] = t('avatar_invalid_type');
                 return redirect(url('edit_profile'));
             }
 
             if ($_FILES['avatar']['size'] > $maxSize) {
-                $_SESSION['avatar_upload_error'] = 'File is too large. Max 2MB.';
+                $_SESSION['avatar_upload_error'] = t('avatar_too_large');
                 return redirect(url('edit_profile'));
             }
 
@@ -433,13 +517,13 @@ function handle_edit_profile(string $method): \Bulletin\Response|bool
                     $pdo->prepare("UPDATE users SET avatar = ? WHERE id = ?")
                         ->execute([$safeName, $_SESSION['user_id']]);
                     $_SESSION['avatar'] = $safeName;
-                    $_SESSION['avatar_upload_success'] = 'Avatar uploaded successfully.';
+                    $_SESSION['avatar_upload_success'] = t('avatar_uploaded');
                 } catch (Exception $e) {
-                    $_SESSION['avatar_upload_error'] = 'Database error: ' . $e->getMessage();
+                    $_SESSION['avatar_upload_error'] = t('database_error') . ': ' . $e->getMessage();
                     @unlink($uploadPath);
                 }
             } else {
-                $_SESSION['avatar_upload_error'] = 'Failed to move uploaded file. Check directory permissions.';
+                $_SESSION['avatar_upload_error'] = t('avatar_upload_failed');
             }
 
             return redirect(url('edit_profile'));
@@ -453,7 +537,7 @@ function handle_edit_profile(string $method): \Bulletin\Response|bool
                 $existingStmt->execute([$newUsername, $_SESSION['user_id']]);
                 $existing = $existingStmt->fetchColumn();
                 if ($existing) {
-                    $_SESSION['profile_error'] = 'Username already taken';
+                    $_SESSION['profile_error'] = t('username_taken');
                     return redirect(url('edit_profile'));
                 }
                 $updates[] = "username = ?";
@@ -508,6 +592,20 @@ function handle_edit_profile(string $method): \Bulletin\Response|bool
         }
     }
 
+    $totpStmt = $pdo->prepare("SELECT totp_enabled, totp_secret FROM users WHERE id = ?");
+    $totpStmt->execute([(int)($_SESSION['user_id'] ?? 0)]);
+    $totpRow = $totpStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+    $totpEnabled = !empty($totpRow['totp_enabled']);
+    if (!$totpEnabled && !isset($_SERVER['totp_setup_secret'])) {
+        if (empty($_SESSION['totp_setup_secret'])) {
+            $_SESSION['totp_setup_secret'] = Totp::generateSecret();
+        }
+    }
+    $totpSetupSecret = $_SESSION['totp_setup_secret'] ?? '';
+    $totpProvisioningUri = $totpSetupSecret !== ''
+        ? Totp::provisioningUri($totpSetupSecret, (string)($_SESSION['username'] ?? ''), (string)($config['site_name'] ?? 'bulletinbored'))
+        : '';
+
     include __DIR__ . '/../../views/edit_profile.php';
     return true;
 }
@@ -522,12 +620,12 @@ function handle_remove_avatar(string $method): \Bulletin\Response|bool
 
     if ($method === 'POST') {
         if (!csrf_validate_request()) {
-            $_SESSION['avatar_upload_error'] = 'CSRF token invalid';
+            $_SESSION['avatar_upload_error'] = t('csrf_invalid');
             return redirect(url('edit_profile'));
         }
 
         if (!rate_limit('remove_avatar', 20, 3600, (string)($_SESSION['user_id'] ?? 0))) {
-            $_SESSION['avatar_upload_error'] = 'You are removing avatars too fast. Please try again later.';
+            $_SESSION['avatar_upload_error'] = t('too_many_requests');
             return redirect(url('edit_profile'));
         }
 
@@ -542,7 +640,7 @@ function handle_remove_avatar(string $method): \Bulletin\Response|bool
             $_SESSION['avatar'] = '';
             $_SESSION['avatar_upload_success'] = t('avatar_removed');
         } catch (Exception $e) {
-            $_SESSION['avatar_upload_error'] = 'Database error: ' . $e->getMessage();
+            $_SESSION['avatar_upload_error'] = t('database_error') . ': ' . $e->getMessage();
         }
     }
 
@@ -555,13 +653,13 @@ function handle_forgot_password(string $method): \Bulletin\Response|bool
 
     if ($method === 'POST') {
         if (!csrf_validate_request()) {
-            $error = 'CSRF token invalid';
+            $error = t('csrf_invalid');
             include __DIR__ . '/../../views/forgot_password.php';
             return true;
         }
 
         if (!rate_limit('forgot_password', 5, 3600)) {
-            $error = 'Too many requests. Please try again later.';
+            $error = t('too_many_requests');
             include __DIR__ . '/../../views/forgot_password.php';
             return true;
         }
@@ -577,18 +675,22 @@ function handle_forgot_password(string $method): \Bulletin\Response|bool
             $pdo->prepare("INSERT INTO password_resets (user_id, token, token_hash, expires_at) VALUES (?, ?, ?, ?)")
                 ->execute([$user['id'], password_hash($token, PASSWORD_DEFAULT), hash('sha256', $token), $expires]);
 
-            $resetLink = url('reset_password', ['token' => $token], true);
-            $subject = 'Password Reset Request';
-            $body = '<p>Hello '.escape($user['username']).',</p>
-                    <p>You requested a password reset. Click the button below to reset your password:</p>
-                    <p style="text-align:center;"><a class="btn" href="'.$resetLink.'">Reset Password</a></p>
-                    <p>Or copy this link: <br><code>'.$resetLink.'</code></p>
-                    <p>This link expires in 1 hour.</p>
-                    <p>If you did not request this, please ignore this email.</p>';
-            send_email($email, $subject, $body);
+            $resetLink = bb_canonical_absolute_url('reset_password', ['token' => $token]);
+            if ($resetLink !== null) {
+                $subject = t('password_reset_subject');
+                $body = '<p>Hello '.escape($user['username']).',</p>
+                        <p>'.escape(t('password_reset_intro')).'</p>
+                        <p style="text-align:center;"><a class="btn" href="'.$resetLink.'">'.escape(t('reset_password')).'</a></p>
+                        <p>'.escape(t('verify_email_copy')).' <br><code>'.$resetLink.'</code></p>
+                        <p>'.escape(t('password_reset_expiry')).'</p>
+                        <p>'.escape(t('password_reset_ignore')).'</p>';
+                queue_email($email, $subject, $body);
+            } else {
+                error_log('Forgot password: app_url is not configured, reset email not sent');
+            }
         }
 
-        $success = 'If an account with that email exists, a password reset link has been sent.';
+        $success = t('password_reset_if_exists');
     }
 
     include __DIR__ . '/../../views/forgot_password.php';
@@ -601,13 +703,13 @@ function handle_reset_password(string $method): \Bulletin\Response|bool
 
     if ($method === 'POST') {
         if (!csrf_validate_request()) {
-            $error = 'CSRF token invalid';
+            $error = t('csrf_invalid');
             include __DIR__ . '/../../views/reset_password.php';
             return true;
         }
 
         if (!rate_limit('reset_password', 10, 3600)) {
-            $error = 'Too many attempts. Please try again later.';
+            $error = t('too_many_attempts');
             include __DIR__ . '/../../views/reset_password.php';
             return true;
         }
@@ -617,14 +719,14 @@ function handle_reset_password(string $method): \Bulletin\Response|bool
         $confirm = $_POST['confirm_password'] ?? '';
 
         if ($password !== $confirm) {
-            $error = 'Passwords do not match.';
+            $error = t('passwords_do_not_match');
             include __DIR__ . '/../../views/reset_password.php';
             return true;
         }
         $nameErrors = validate_username_length($username);
         if (!empty($nameErrors)) {
             $error = $nameErrors[0] === 'username_too_long'
-                ? 'Username is too long (maximum ' . BB_USERNAME_MAX_LENGTH . ' characters)'
+                ? t('username_too_long', ['max' => BB_USERNAME_MAX_LENGTH])
                 : t($nameErrors[0]);
             include __DIR__ . '/../../views/register.php';
             return true;
@@ -643,7 +745,7 @@ function handle_reset_password(string $method): \Bulletin\Response|bool
         $validToken = $stmt->fetch();
 
         if (!$validToken || !password_verify($token, $validToken['token'])) {
-            $error = 'Invalid or expired reset token.';
+            $error = t('invalid_reset_token');
             include __DIR__ . '/../../views/reset_password.php';
             return true;
         }
@@ -651,7 +753,7 @@ function handle_reset_password(string $method): \Bulletin\Response|bool
         $consumeStmt = $pdo->prepare("UPDATE password_resets SET used = 1 WHERE id = ? AND used = 0");
         $consumeStmt->execute([$validToken['id']]);
         if ($consumeStmt->rowCount() !== 1) {
-            $error = 'Invalid or expired reset token.';
+            $error = t('invalid_reset_token');
             include __DIR__ . '/../../views/reset_password.php';
             return true;
         }
@@ -663,11 +765,11 @@ function handle_reset_password(string $method): \Bulletin\Response|bool
         $userStmt->execute([$validToken['user_id']]);
         $user = $userStmt->fetch();
         if ($user && !empty($user['email'])) {
-            $subject = 'Password Reset Successful';
+            $subject = t('password_reset_done_subject');
             $body = '<p>Hello '.escape($user['username']).',</p>
-                    <p>Your password has been successfully reset.</p>
-                    <p>If you did not make this change, please contact an administrator immediately.</p>';
-            send_email($user['email'], $subject, $body);
+                    <p>'.escape(t('password_reset_done_body')).'</p>
+                    <p>'.escape(t('password_reset_done_warning')).'</p>';
+            queue_email($user['email'], $subject, $body);
         }
 
         return redirect(url('login'));

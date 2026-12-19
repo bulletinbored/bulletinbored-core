@@ -30,15 +30,17 @@ function test_moderate_post_approve(): Test
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )");
 
+    $pdo->exec("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, role TEXT, session_version INTEGER DEFAULT 1)");
+    $pdo->exec("INSERT INTO users (id, username, role, session_version) VALUES (1, 'admin1', 'admin', 1)");
     App::getInstance()->pdo = $pdo;
 
     // Create pending thread
     $pdo->prepare("INSERT INTO threads (category_id, user_id, title, content, status) VALUES (1, 1, 'Test', 'Content', 'pending')")->execute();
     $threadId = (int)$pdo->lastInsertId();
 
-    // Setup CSRF token
+    // Setup CSRF token + admin session
     if (session_status() === PHP_SESSION_NONE) @session_start();
-    $_SESSION = [];
+    $_SESSION = ['user_id' => 1, 'user_role' => 'admin', 'session_version' => 1];
     $token = generate_csrf_token();
 
     // Call handler
@@ -81,6 +83,8 @@ function test_moderate_post_delete(): Test
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )");
 
+    $pdo->exec("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, role TEXT, session_version INTEGER DEFAULT 1)");
+    $pdo->exec("INSERT INTO users (id, username, role, session_version) VALUES (1, 'admin1', 'admin', 1)");
     App::getInstance()->pdo = $pdo;
 
     // Create thread with posts
@@ -89,9 +93,9 @@ function test_moderate_post_delete(): Test
     $pdo->prepare("INSERT INTO posts (thread_id, user_id, content) VALUES (?, 1, 'Reply 1')")->execute([$threadId]);
     $pdo->prepare("INSERT INTO posts (thread_id, user_id, content) VALUES (?, 1, 'Reply 2')")->execute([$threadId]);
 
-    // Setup CSRF
+    // Setup CSRF + admin session
     if (session_status() === PHP_SESSION_NONE) @session_start();
-    $_SESSION = [];
+    $_SESSION = ['user_id' => 1, 'user_role' => 'admin', 'session_version' => 1];
     $token = generate_csrf_token();
 
     // Call handler
@@ -209,9 +213,9 @@ function test_frontend_moderate_lock(): Test
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )");
-    $pdo->exec("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, role TEXT)");
+    $pdo->exec("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, role TEXT, session_version INTEGER DEFAULT 1)");
     $pdo->exec("CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT UNIQUE, permissions TEXT)");
-    $pdo->exec("INSERT INTO users (id, username, role) VALUES (1, 'mod1', 'moderator')");
+    $pdo->exec("INSERT INTO users (id, username, role, session_version) VALUES (1, 'mod1', 'moderator', 1)");
     $pdo->exec("INSERT INTO roles (name, permissions) VALUES ('moderator', '[\"moderation.manage\"]')");
 
     App::getInstance()->pdo = $pdo;
@@ -221,7 +225,7 @@ function test_frontend_moderate_lock(): Test
 
     // Setup CSRF and session
     if (session_status() === PHP_SESSION_NONE) @session_start();
-    $_SESSION = ['user_id' => 1];
+    $_SESSION = ['user_id' => 1, 'user_role' => 'moderator', 'session_version' => 1];
     $token = generate_csrf_token();
 
     $authz = new AuthZ($pdo);
@@ -258,9 +262,9 @@ function test_frontend_moderate_unauthorized(): Test
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )");
-    $pdo->exec("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, role TEXT)");
+    $pdo->exec("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, role TEXT, session_version INTEGER DEFAULT 1)");
     $pdo->exec("CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT UNIQUE, permissions TEXT)");
-    $pdo->exec("INSERT INTO users (id, username, role) VALUES (1, 'user1', 'user')");
+    $pdo->exec("INSERT INTO users (id, username, role, session_version) VALUES (1, 'user1', 'user', 1)");
     $pdo->exec("INSERT INTO roles (name, permissions) VALUES ('user', '[]')");
 
     App::getInstance()->pdo = $pdo;
@@ -270,7 +274,7 @@ function test_frontend_moderate_unauthorized(): Test
 
     // Setup CSRF and session for non-moderator
     if (session_status() === PHP_SESSION_NONE) @session_start();
-    $_SESSION = ['user_id' => 1];
+    $_SESSION = ['user_id' => 1, 'user_role' => 'user', 'session_version' => 1];
     $token = generate_csrf_token();
 
     $authz = new AuthZ($pdo);

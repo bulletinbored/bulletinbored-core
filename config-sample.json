@@ -1,7 +1,7 @@
 {
     "db_driver": "sqlite",
     "sqlite_busy_timeout": 60000,
-    "db_path": "__DIR__/data/database.sqlite",
+    "db_path": "data/database.sqlite",
     "db_host": "localhost",
     "db_name": "forum",
     "db_user": "root",
@@ -20,10 +20,19 @@
     "mail_require_tls_for_auth": false,
     "theme": "freshbored",
     "default_lang": "en",
-    "available_langs": ["en"],
+    "available_langs": [
+        "en"
+    ],
     "avatar_max_size": 2097152,
-    "avatar_allowed_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+    "avatar_allowed_types": [
+        "image/jpeg",
+        "image/png",
+        "image/gif",
+        "image/webp"
+    ],
+    "app_url": "",
     "base_url": "",
+    "base_path": "",
     "force_https": true,
     "hsts_max_age": 31536000,
     "hsts_include_subdomains": false,
@@ -33,10 +42,10 @@
     "timezone": "UTC",
     "date_format": "Y-m-d",
     "time_format": "H:i",
-    "version": "1.2.4",
-    "plugin_manifest": "__DIR__/data/plugins.json",
-    "theme_manifest": "__DIR__/data/themes.json",
-    "update_manifest": "__DIR__/data/updates.json",
+    "version": "1.3.0",
+    "plugin_manifest": "data/plugins.json",
+    "theme_manifest": "data/themes.json",
+    "update_manifest": "data/updates.json",
     "update_server": "https://github.com/bulletinbored/bulletinbored-core",
     "update_mirror": "https://extend.bulletinbored.net",
     "plugin_verify_files": true,
@@ -44,8 +53,11 @@
     "allow_catalog_only": true,
     "threaded_comments": true,
     "allow_prerelease_updates": false,
-    "telemetry": true,
+    "telemetry": false,
     "telemetry_url": "https://www.bulletinbored.net/heartbeat.php",
     "rate_limit_multiplier": 1,
-    "trusted_proxies": ["127.0.0.1", "::1"]
+    "trusted_proxies": [
+        "127.0.0.1",
+        "::1"
+    ]
 }

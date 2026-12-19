@@ -17,6 +17,8 @@
 // new \Bulletin\ForbiddenException()` at runtime was an "Error: Class not
 // found" → 500 instead of a 403, reported from production.
 require_once __DIR__ . '/Errors.php';
+require_once __DIR__ . '/../lib/AtomicFile.php';
+require_once __DIR__ . '/../lib/ConfigManager.php';
 
 // Test mode detection - skip session/install logic if test bootstrap already loaded
 if (defined('BULLETIN_TEST_MODE') && BULLETIN_TEST_MODE) {
@@ -217,7 +219,8 @@ if (file_exists($configPath)) {
     if (!is_array($config)) {
         $config = [];
     }
-    if (file_put_contents($configPath, json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)) !== false) {
+    $json = json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+    if (is_string($json) && AtomicFile::write($configPath, $json, 0600, true)) {
         @unlink($legacyConfigPath);
     }
 }

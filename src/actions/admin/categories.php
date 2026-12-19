@@ -3,6 +3,7 @@
 function handle_admin_categories(string $method): \Bulletin\Response|bool
 {
     $pdo = App::getInstance()->pdo;
+    bb_require_permission('categories.manage');
 
     if ($method === 'POST') {
         if (!csrf_validate_request()) {
@@ -38,6 +39,7 @@ function handle_admin_categories(string $method): \Bulletin\Response|bool
 function handle_delete_category_post(): \Bulletin\Response|bool
 {
     $pdo = App::getInstance()->pdo;
+    bb_require_permission('categories.manage');
 
     if (!csrf_validate_request()) {
         throw new \Bulletin\ForbiddenException('CSRF token invalid');
@@ -56,6 +58,7 @@ function handle_delete_category_post(): \Bulletin\Response|bool
 function handle_update_category_order_post(): \Bulletin\Response|bool
 {
     $pdo = App::getInstance()->pdo;
+    bb_require_permission('categories.manage');
 
     if (!csrf_validate_request()) {
         return \Bulletin\Response::json(['success' => false, 'message' => 'CSRF token invalid'], 403);

@@ -2,7 +2,25 @@
 
 function handle_admin_diagnostics_get(): \Bulletin\Response|bool
 {
-    global $config;
+    global $config, $pdo;
+    bb_require_permission('settings.manage');
+
+    $cleanupMessage = '';
+    $cleanupRemoved = null;
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cleanup_uploads'])) {
+        if (!csrf_validate_request()) {
+            throw new \Bulletin\ForbiddenException('CSRF token invalid');
+        }
+        if (!rate_limit('admin_cleanup_uploads', 10, 3600, (string)($_SESSION['user_id'] ?? 0))) {
+            throw new \Bulletin\TooManyRequestsException('You are cleaning uploads too fast. Please try again later.');
+        }
+        if ($pdo instanceof PDO) {
+            $cleanupRemoved = bb_cleanup_orphan_uploads($pdo);
+            $cleanupMessage = t('orphan_uploads_cleaned') . ': ' . $cleanupRemoved;
+            log_admin_action('uploads_cleanup', ['removed' => $cleanupRemoved]);
+        }
+    }
+    $orphanUploads = ($pdo instanceof PDO) ? bb_find_orphan_uploads($pdo) : ['files' => [], 'rows' => [], 'bytes' => 0];
 
     $diag = [];
 

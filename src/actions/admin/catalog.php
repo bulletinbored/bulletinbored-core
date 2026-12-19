@@ -1,8 +1,19 @@
 <?php
 
+function bb_can_manage_extension_type(string $type): bool
+{
+    $authz = App::getInstance()->authz;
+    $uid = (int)($_SESSION['user_id'] ?? 0);
+    if ($authz === null || $uid <= 0) {
+        return false;
+    }
+    return $authz->can($uid, $type === 'theme' ? 'themes.manage' : 'plugins.manage');
+}
+
 function handle_admin_catalog(string $method): \Bulletin\Response|bool
 {
     global $config, $updateManager;
+    require_once __DIR__ . '/../../../lib/CatalogResolver.php';
 
     $adminCatalogError = '';
     $adminCatalogSuccess = '';
@@ -16,6 +27,8 @@ function handle_admin_catalog(string $method): \Bulletin\Response|bool
             $type = strtolower(trim($_POST['type'] ?? ''));
             if ($name === '' || !in_array($type, ['plugin', 'theme'])) {
                 $adminCatalogError = 'Invalid request';
+            } elseif (!bb_can_manage_extension_type($type)) {
+                $adminCatalogError = 'Not authorized';
             } else {
                 $baseDir = $type === 'plugin' ? __DIR__ . '/../../../plugins' : __DIR__ . '/../../../themes';
                 $target = $baseDir.'/'.$name;
@@ -33,37 +46,21 @@ function handle_admin_catalog(string $method): \Bulletin\Response|bool
                 $installedPath = __DIR__.'/../../../data/installed.json';
                 $installed = file_exists($installedPath) ? json_decode(file_get_contents($installedPath), true) : ['plugins'=>[], 'themes'=>[]];
                 unset($installed[$type.'s'][$name]);
-                file_put_contents($installedPath, json_encode($installed, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+                ConfigManager::writeJson($installedPath, $installed);
                 $adminCatalogSuccess = 'Uninstalled successfully';
             }
         } elseif (isset($_POST['install_from_catalog'])) {
             $name = strtolower(trim($_POST['name'] ?? ''));
             $type = strtolower(trim($_POST['type'] ?? ''));
-            $repo = trim($_POST['repo'] ?? '');
             $tag = $_POST['tag'] ?? null;
-            if ($repo === '' || $name === '' || !in_array($type, ['plugin', 'theme'])) {
+            if ($name === '' || !in_array($type, ['plugin', 'theme'])) {
                 $adminCatalogError = 'Invalid request';
+            } elseif (!bb_can_manage_extension_type($type)) {
+                $adminCatalogError = 'Not authorized';
             } else {
-                if ($type === 'plugin') {
-                    $pluginManager = new PluginManager(__DIR__ . '/../../../plugins', __DIR__ . '/../../../data/plugins.json');
-                    $result = $pluginManager->installFromRepo($repo, $tag, $name);
-                } else {
-                    $themeManager = new ThemeManager(__DIR__ . '/../../../themes', __DIR__ . '/../../../data/themes.json', 'freshbored');
-                    $result = $themeManager->installFromRepo($repo, $tag, $name);
-                }
-                if ($result['success']) {
-                    $installedPath = __DIR__.'/../../../data/installed.json';
-                    $installed = file_exists($installedPath) ? json_decode(file_get_contents($installedPath), true) : ['plugins'=>[], 'themes'=>[]];
-                    if (!isset($installed[$type.'s'])) {
-                        $installed[$type.'s'] = [];
-                    }
-                    $installed[$type.'s'][$name] = [
-                        'name' => $name,
-                        'repo' => $repo,
-                        'version' => $result['manifest']['version'] ?? '1.0.0',
-                        'installed_at' => date('c')
-                    ];
-                    file_put_contents($installedPath, json_encode($installed, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+                $result = bb_install_catalog_extension($type, $name, !empty($config['allow_catalog_only']), $tag, $_POST['repo'] ?? null);
+                if (!empty($result['success'])) {
+                    bb_installed_record_save($type, $name, (string)($result['repo'] ?? ''), (string)($result['manifest']['version'] ?? '1.0.0'));
                     $adminCatalogSuccess = 'Installed successfully';
                 } else {
                     $adminCatalogError = $result['message'];
@@ -161,7 +158,9 @@ function handle_admin_catalog(string $method): \Bulletin\Response|bool
             }
         }
     }
-    file_put_contents(__DIR__.'/../../../data/installed.json', json_encode($installed, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+    if (is_array($installed)) {
+        ConfigManager::writeJson(__DIR__.'/../../../data/installed.json', $installed);
+    }
 
     $catalogRemoteVersions = [];
     foreach ($catalog as $item) {

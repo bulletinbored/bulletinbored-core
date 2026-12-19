@@ -107,6 +107,7 @@ function handle_admin_dashboard(): \Bulletin\Response|bool
     $adminError = '';
     $adminSuccess = '';
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_settings'])) {
+        bb_require_permission('settings.manage');
         if (!csrf_validate_request()) {
             $adminError = 'Invalid CSRF token';
         } elseif (!rate_limit('admin_dashboard_settings', 30, 3600, (string)($_SESSION['user_id'] ?? 0))) {
@@ -120,7 +121,7 @@ function handle_admin_dashboard(): \Bulletin\Response|bool
             $config['default_lang'] = $defaultLang;
             $config['available_langs'] = array_values($availableLangs);
 
-            if (file_put_contents(__DIR__ . '/../../config.json', json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)) !== false) {
+            if (ConfigManager::save($config)) {
                 $adminSuccess = 'Settings saved successfully';
             } else {
                 $adminError = 'Failed to save settings';

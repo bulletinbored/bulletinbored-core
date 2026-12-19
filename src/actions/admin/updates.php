@@ -61,7 +61,7 @@ function admin_apply_update_target(\UpdateManager $updateManager, array &$config
     if (isset($installedData[$group][$name])) {
         $installedData[$group][$name]['version'] = $tag;
     }
-    file_put_contents($installedPath, json_encode($installedData, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+    ConfigManager::writeJson($installedPath, $installedData);
 
     return 'applied';
 }
@@ -69,6 +69,7 @@ function admin_apply_update_target(\UpdateManager $updateManager, array &$config
 function handle_admin_updates(string $method): \Bulletin\Response|bool
 {
     global $config, $pluginManager, $themeManager, $updateManager;
+    bb_require_permission('settings.manage');
 
     $updateResults = null;
     $updateError = '';

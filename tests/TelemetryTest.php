@@ -155,12 +155,12 @@ function test_telemetry_persists_missing_install_id(): Test
 
 function test_telemetry_defaults_on_when_key_missing(): Test
 {
-    $t = new Test('Telemetry - opt-out defaults to enabled, canonical endpoint');
+    $t = new Test('Telemetry - opt-in defaults to disabled, canonical endpoint');
 
     $dir = telemetry_tmp_dir();
     $telemetry = new Telemetry($dir, ['install_id' => 'abc'], null, fn() => true);
 
-    $t->assertTrue('enabled when telemetry key absent', $telemetry->isEnabled());
+    $t->assertFalse('disabled when telemetry key absent (opt-in)', $telemetry->isEnabled());
     $t->assertEquals(
         'default endpoint uses www host',
         'https://www.bulletinbored.net/heartbeat.php',

@@ -10,7 +10,7 @@ function validate_input($data) {
     if (is_array($data)) {
         return array_map('validate_input', $data);
     }
-    return trim(stripslashes($data));
+    return trim($data);
 }
 
 /**
@@ -38,11 +38,26 @@ function time_ago($datetime) {
     $now = new DateTime();
     $ago = new DateTime($datetime);
     $diff = $now->diff($ago);
-    if ($diff->y > 0) return $diff->y . ' year' . ($diff->y > 1 ? 's' : '') . ' ago';
-    if ($diff->m > 0) return $diff->m . ' month' . ($diff->m > 1 ? 's' : '') . ' ago';
-    if ($diff->d > 0) return $diff->d . ' day' . ($diff->d > 1 ? 's' : '') . ' ago';
-    if ($diff->h > 0) return $diff->h . ' hour' . ($diff->h > 1 ? 's' : '') . ' ago';
-    if ($diff->i > 0) return $diff->i . ' minute' . ($diff->i > 1 ? 's' : '') . ' ago';
+    $unit = function (int $n, string $key, string $singular, string $plural): string {
+        if (function_exists('t')) {
+            $translated = t($n > 1 ? $key . 's' : $key, ['n' => $n]);
+            if ($translated !== ($n > 1 ? $key . 's' : $key)) {
+                return $translated;
+            }
+        }
+        return $n . ' ' . ($n > 1 ? $plural : $singular) . ' ago';
+    };
+    if ($diff->y > 0) return $unit($diff->y, 'time_year', 'year', 'years');
+    if ($diff->m > 0) return $unit($diff->m, 'time_month', 'month', 'months');
+    if ($diff->d > 0) return $unit($diff->d, 'time_day', 'day', 'days');
+    if ($diff->h > 0) return $unit($diff->h, 'time_hour', 'hour', 'hours');
+    if ($diff->i > 0) return $unit($diff->i, 'time_minute', 'minute', 'minutes');
+    if (function_exists('t')) {
+        $translated = t('time_now');
+        if ($translated !== 'time_now') {
+            return $translated;
+        }
+    }
     return 'just now';
 }
 

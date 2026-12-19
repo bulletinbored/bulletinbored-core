@@ -1,25 +1,14 @@
 <?php 
 global $pdo;
 $roles = $pdo->query("SELECT * FROM roles ORDER BY id ASC")->fetchAll();
-$allPermissions = [
-    'can_approve_threads' => t('can_approve_threads'),
-    'can_delete_threads' => t('can_delete_threads'),
-    'can_delete_posts' => t('can_delete_posts'),
-    'can_lock_threads' => t('can_lock_threads'),
-    'can_sticky_threads' => t('can_sticky_threads'),
-    'can_edit_posts' => t('can_edit_posts'),
-    'can_edit_threads' => t('can_edit_threads'),
-    'can_ban_users' => t('can_ban_users'),
-    'can_manage_roles' => t('can_manage_roles'),
-    'can_create_threads' => t('can_create_threads'),
-    'can_create_posts' => t('can_create_posts'),
-    'can_edit_own_posts' => t('can_edit_own_posts'),
-    'can_delete_own_posts' => t('can_delete_own_posts'),
-    'can_move_threads' => t('can_move_threads'),
-    'can_split_threads' => t('can_split_threads'),
-    'can_merge_threads' => t('can_merge_threads'),
-    'can_copy_threads' => t('can_copy_threads'),
-];
+$allPermissions = [];
+if (function_exists('bb_all_permissions')) {
+    foreach (bb_all_permissions() as $permKey => $labelKey) {
+        $allPermissions[$permKey] = t($labelKey);
+    }
+} else {
+    $allPermissions = ['threads.create' => t('can_create_threads')];
+}
 ?>
 <?php include __DIR__.'/admin_header.php'; render_admin_header(t('roles_permissions')); ?>
 <div class="container-fluid">

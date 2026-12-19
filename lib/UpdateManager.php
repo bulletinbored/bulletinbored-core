@@ -526,6 +526,48 @@ class UpdateManager
         return $this->completeCoreUpdate($tmpExtract);
     }
 
+    /**
+     * Download the official release ZIP and verify its published SHA-256.
+     * Returns null on download failure, missing checksum or mismatch.
+     */
+    private function downloadVerifiedCoreRelease(string $tag): ?string
+    {
+        $baseTags = [trim($tag)];
+        $alternate = (str_starts_with(trim($tag), 'v') ? ltrim(trim($tag), 'v') : 'v' . trim($tag));
+        if ($alternate !== '' && !in_array($alternate, $baseTags, true)) {
+            $baseTags[] = $alternate;
+        }
+        foreach ($baseTags as $releaseTag) {
+            if ($releaseTag === '' || str_contains($releaseTag, '..')) {
+                continue;
+            }
+            $base = 'https://github.com/bulletinbored/bulletinbored-core/releases/download/' . rawurlencode($releaseTag);
+            $zipUrl = $base . '/bulletinbored-core.zip';
+            $shaUrl = $base . '/bulletinbored-core.zip.sha256';
+            $zip = $this->fetcher->httpGet($zipUrl, 60);
+            if ($zip === null || $zip === '') {
+                continue;
+            }
+            $shaRaw = $this->fetcher->httpGet($shaUrl, 15);
+            if ($shaRaw === null || trim($shaRaw) === '') {
+                error_log('BB CORE FAIL: checksum file unavailable for tag ' . $releaseTag);
+                continue;
+            }
+            if (!preg_match('/\b([a-f0-9]{64})\b/i', trim($shaRaw), $m)) {
+                error_log('BB CORE FAIL: malformed checksum file for tag ' . $releaseTag);
+                continue;
+            }
+            $expected = strtolower($m[1]);
+            $actual = hash('sha256', $zip);
+            if (!hash_equals($expected, $actual)) {
+                error_log('BB CORE FAIL: checksum mismatch for tag ' . $releaseTag);
+                continue;
+            }
+            return $zip;
+        }
+        return null;
+    }
+
     public function applyCoreUpdate(string $tag): bool
     {
         $errors = $this->preflight('core', $tag);
@@ -534,16 +576,17 @@ class UpdateManager
             return false;
         }
 
-        $zipUrl = 'https://github.com/bulletinbored/bulletinbored-core/archive/refs/tags/' . rawurlencode($tag) . '.zip';
-        $tmpZip = tempnam(sys_get_temp_dir(), 'bbcore') . '.zip';
-        error_log('BB CORE START tag=' . $tag . ' zip=' . $zipUrl);
-        $data = $this->fetcher->httpGet($zipUrl, 30);
+        // Official updates use the release asset (dist/bulletinbored-core.zip)
+        // together with its published SHA-256 checksum, never the raw source
+        // archive of the tag (which has no integrity metadata).
+        $data = $this->downloadVerifiedCoreRelease($tag);
         if ($data === null) {
-            error_log('BB CORE FAIL download');
+            error_log('BB CORE FAIL verified release download');
             return false;
         }
+        $tmpZip = tempnam(sys_get_temp_dir(), 'bbcore') . '.zip';
+        error_log('BB CORE START tag=' . $tag . ' bytes=' . strlen($data));
         file_put_contents($tmpZip, $data);
-        error_log('BB CORE downloaded size=' . strlen($data));
 
         require_once __DIR__ . '/repo_install.php';
 
@@ -601,45 +644,150 @@ class UpdateManager
         // Read the version shipped in the package before the files are copied:
         // the manual ZIP route has no tag to fall back on.
         $packageVersion = $this->readPackageVersion($sourceDir);
+        if ($tag !== null && $packageVersion !== null && ltrim($tag, 'v') !== ltrim($packageVersion, 'v')) {
+            error_log('BB CORE FAIL: package VERSION (' . $packageVersion . ') does not match requested tag (' . $tag . ')');
+            $this->backup->deleteRecursive($tmpExtract);
+            return false;
+        }
         $version = $tag !== null ? $tag : $packageVersion;
 
-        $backupPath = $this->backup->backupCore();
-        if ($backupPath === null) {
-            error_log('BB CORE FAIL: backup failed, aborting update');
+        $dataDir = dirname($this->manifestPath);
+        $lock = $this->acquireUpdateLock($dataDir);
+        if ($lock === null) {
+            error_log('BB CORE FAIL: another update is already running');
             $this->backup->deleteRecursive($tmpExtract);
             return false;
         }
-
-        $root = $this->rootDir;
+        $maintenanceFile = $dataDir . '/.maintenance';
+        @file_put_contents($maintenanceFile, (string)time());
 
         try {
-            $this->backup->copyRecursive($sourceDir, $root);
-        } catch (\Throwable $e) {
-            // The files may be half copied (full disk, permissions): put the
-            // previous installation back before reporting the failure.
-            if (!$this->backup->restoreCoreBackup($backupPath)) {
-                error_log('BB CORE FAIL: rollback could not restore the backup at ' . $backupPath);
+            $this->backupDatabaseBeforeMigrate($dataDir);
+
+            $backupPath = $this->backup->backupCore();
+            if ($backupPath === null) {
+                error_log('BB CORE FAIL: backup failed, aborting update');
+                $this->backup->deleteRecursive($tmpExtract);
+                return false;
+            }
+
+            $root = $this->rootDir;
+
+            try {
+                $this->backup->copyRecursive($sourceDir, $root);
+            } catch (\Throwable $e) {
+                // The files may be half copied (full disk, permissions): put the
+                // previous installation back before reporting the failure.
+                if (!$this->backup->restoreCoreBackup($backupPath)) {
+                    error_log('BB CORE FAIL: rollback could not restore the backup at ' . $backupPath);
+                }
+                $this->backup->deleteRecursive($tmpExtract);
+                error_log('BB CORE FAIL copy error: ' . $e->getMessage());
+                return false;
             }
             $this->backup->deleteRecursive($tmpExtract);
-            error_log('BB CORE FAIL copy error: ' . $e->getMessage());
-            return false;
-        }
-        $this->backup->deleteRecursive($tmpExtract);
 
-        try {
-            $this->flattenNestedCoreDir($root);
-        } catch (\Throwable $e) {
-            // Moving the nested package into place is still part of the file
-            // installation: undo it exactly like a failed copy.
-            if (!$this->backup->restoreCoreBackup($backupPath)) {
-                error_log('BB CORE FAIL: rollback could not restore the backup at ' . $backupPath);
+            try {
+                $this->flattenNestedCoreDir($root);
+            } catch (\Throwable $e) {
+                // Moving the nested package into place is still part of the file
+                // installation: undo it exactly like a failed copy.
+                if (!$this->backup->restoreCoreBackup($backupPath)) {
+                    error_log('BB CORE FAIL: rollback could not restore the backup at ' . $backupPath);
+                }
+                error_log('BB CORE FAIL while flattening the package: ' . $e->getMessage());
+                return false;
             }
-            error_log('BB CORE FAIL while flattening the package: ' . $e->getMessage());
-            return false;
-        }
-        error_log('BB CORE extracted');
+            error_log('BB CORE extracted');
 
-        return $this->finalizeCoreUpdate($root, $version);
+            $result = $this->finalizeCoreUpdate($root, $version);
+            if ($result && (!is_file($root . '/index.php') || !is_file($root . '/VERSION'))) {
+                error_log('BB CORE FAIL: post-update verification failed (missing index.php or VERSION)');
+                return false;
+            }
+            return $result;
+        } finally {
+            @unlink($maintenanceFile);
+            @flock($lock, LOCK_UN);
+            @fclose($lock);
+        }
+    }
+
+    /**
+     * Exclusive lock preventing two concurrent core updates.
+     *
+     * @return resource|null
+     */
+    private function acquireUpdateLock(string $dataDir)
+    {
+        if (!is_dir($dataDir)) {
+            @mkdir($dataDir, 0755, true);
+        }
+        $fp = @fopen($dataDir . '/.update.lock', 'c');
+        if ($fp === false) {
+            return null;
+        }
+        if (!@flock($fp, LOCK_EX | LOCK_NB)) {
+            @fclose($fp);
+            return null;
+        }
+        return $fp;
+    }
+
+    /**
+     * Best-effort database backup before a core update / migrations.
+     * SQLite databases are copied; MySQL/MariaDB use mysqldump when available.
+     */
+    private function backupDatabaseBeforeMigrate(string $dataDir): void
+    {
+        $configPath = rtrim($this->rootDir, '/') . '/config.json';
+        if (!is_file($configPath)) {
+            return;
+        }
+        $config = json_decode((string)@file_get_contents($configPath), true);
+        if (!is_array($config)) {
+            return;
+        }
+        $backupDir = rtrim($dataDir, '/') . '/backups';
+        if (!is_dir($backupDir) && !@mkdir($backupDir, 0755, true) && !is_dir($backupDir)) {
+            error_log('UpdateManager: cannot create database backup directory');
+            return;
+        }
+        $driver = (string)($config['db_driver'] ?? 'sqlite');
+        $stamp = date('Ymd_His') . '_' . bin2hex(random_bytes(3));
+        if ($driver === 'sqlite') {
+            $dbPath = (string)($config['db_path'] ?? 'data/database.sqlite');
+            if ($dbPath !== '' && $dbPath[0] !== '/') {
+                $dbPath = rtrim($this->rootDir, '/') . '/' . $dbPath;
+            }
+            if (is_file($dbPath)) {
+                $dest = $backupDir . '/db_' . $stamp . '_' . basename($dbPath);
+                if (!@copy($dbPath, $dest)) {
+                    error_log('UpdateManager: could not copy SQLite database to ' . $dest);
+                }
+            }
+            return;
+        }
+        if (function_exists('exec') && (string)$config['db_name'] !== '') {
+            $disabled = (string)ini_get('disable_functions');
+            if (str_contains($disabled, 'exec')) {
+                return;
+            }
+            $dest = $backupDir . '/db_' . $stamp . '.sql';
+            $cmd = sprintf(
+                'mysqldump --single-transaction --quick -h %s -u %s %s %s > %s 2>/dev/null',
+                escapeshellarg((string)($config['db_host'] ?? 'localhost')),
+                escapeshellarg((string)($config['db_user'] ?? '')),
+                !empty($config['db_pass']) ? '-p' . escapeshellarg((string)$config['db_pass']) : '',
+                escapeshellarg((string)$config['db_name']),
+                escapeshellarg($dest)
+            );
+            @exec($cmd, $output, $ret);
+            if ($ret !== 0) {
+                @unlink($dest);
+                error_log('UpdateManager: mysqldump unavailable or failed; database backup skipped');
+            }
+        }
     }
 
     /**
@@ -824,7 +972,8 @@ class UpdateManager
                     if (!is_dir($dir)) {
                         @mkdir($dir, 0755, true);
                     }
-                    @file_put_contents($localPath, json_encode($remote, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+                    require_once __DIR__ . '/ConfigManager.php';
+                    ConfigManager::writeJson($localPath, $remote);
                     return $remote;
                 }
             }

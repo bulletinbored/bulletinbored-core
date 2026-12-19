@@ -232,22 +232,46 @@ function handle_thread_view(array $params = []): \Bulletin\Response|bool
         $rootPosts = bb_fetch_thread_posts($pdo, $threadId, null, true, $perPage, $offset);
 
         $posts = $rootPosts;
-        $frontier = array_map(fn($p) => (int)$p['id'], $rootPosts);
-        $seen = array_fill_keys($frontier, true);
+        $seen = array_fill_keys(array_map(fn($p) => (int)$p['id'], $rootPosts), true);
 
-        while ($frontier !== []) {
-            $children = bb_fetch_thread_posts($pdo, $threadId, $frontier);
-            $next = [];
-            foreach ($children as $child) {
-                $childId = (int)$child['id'];
-                if (isset($seen[$childId])) {
-                    continue;
+        // Bound how many descendants each root branch loads on one request.
+        // A truncated branch gets a "show more replies" link
+        // (show_replies=<root id>) that loads the full branch on demand.
+        $nestedRepliesLimit = max(1, (int)($config['nested_replies_limit'] ?? 30));
+        $expandedRoot = (int)($_GET['show_replies'] ?? 0);
+        $moreReplies = [];
+        foreach ($rootPosts as $rootPost) {
+            $rootId = (int)$rootPost['id'];
+            $branchLimit = ($expandedRoot === $rootId) ? PHP_INT_MAX : $nestedRepliesLimit;
+            $loaded = 0;
+            $frontier = [$rootId];
+            while ($frontier !== []) {
+                $children = bb_fetch_thread_posts($pdo, $threadId, $frontier);
+                if ($children === []) {
+                    break;
                 }
-                $seen[$childId] = true;
-                $posts[] = $child;
-                $next[] = $childId;
+                $next = [];
+                $truncated = false;
+                foreach ($children as $child) {
+                    $childId = (int)$child['id'];
+                    if (isset($seen[$childId])) {
+                        continue;
+                    }
+                    if ($loaded >= $branchLimit) {
+                        $truncated = true;
+                        break;
+                    }
+                    $seen[$childId] = true;
+                    $posts[] = $child;
+                    $next[] = $childId;
+                    $loaded++;
+                }
+                if ($truncated) {
+                    $moreReplies[$rootId] = true;
+                    break;
+                }
+                $frontier = $next;
             }
-            $frontier = $next;
         }
 
         // Stable #N numbers independent of the nesting order shown on screen.

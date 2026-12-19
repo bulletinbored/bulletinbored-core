@@ -17,6 +17,10 @@ function session_setup(): void
         session_save_path($sessionDir);
     }
 
+    // Reject uninitialised session IDs supplied by clients (session fixation).
+    @ini_set('session.use_strict_mode', '1');
+    @ini_set('session.use_only_cookies', '1');
+    @ini_set('session.cookie_httponly', '1');
     session_name('BBSESSID');
 
     $app = App::getInstance();

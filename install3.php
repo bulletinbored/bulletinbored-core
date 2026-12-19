@@ -150,6 +150,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['install']) && !valida
             $pdo = new PDO("mysql:host=$dbHost;dbname=$dbName;charset=utf8mb4", $dbUser, $dbPass);
             $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
             $pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, false);
+            try {
+                $pdo->exec("ALTER DATABASE `" . str_replace('`', '', $dbName) . "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+            } catch (PDOException $e) {
+                // Restricted shared-host users may lack ALTER DATABASE privileges.
+            }
         } else {
             $dir = dirname($dbPath);
             if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
@@ -198,6 +203,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['install']) && !valida
             || (isset($_SERVER['SERVER_PORT']) && (int)$_SERVER['SERVER_PORT'] === 443)
             || (strtolower($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
 
+        $scriptDir = str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/'));
+        if ($scriptDir === '/' || $scriptDir === '.' || $scriptDir === '\\') {
+            $scriptDir = '';
+        }
+        $installHost = preg_replace('/[\x00-\x1F\x7F\r\n\/]/', '', (string)($_SERVER['HTTP_HOST'] ?? ($_SERVER['SERVER_NAME'] ?? 'localhost')));
+        $appUrl = ($installIsHttps ? 'https' : 'http') . '://' . $installHost . $scriptDir;
         $config = [
             'db_driver' => $dbDriver,
             'db_path' => $dbDriver === 'sqlite' ? $dbPath : __DIR__ . '/data/database.sqlite',
@@ -215,7 +226,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['install']) && !valida
             'available_langs' => ['en'],
             'avatar_max_size' => 2097152,
             'avatar_allowed_types' => ['image/jpeg', 'image/png', 'image/gif', 'image/webp'],
-            'base_url' => '',
+            'app_url' => $appUrl,
+            'base_url' => $appUrl,
+            'base_path' => $scriptDir,
             'force_https' => $installIsHttps,
             'cookie_secure' => $installIsHttps,
             'site_tagline' => '',
@@ -230,7 +243,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['install']) && !valida
             'update_server' => 'https://github.com/bulletinbored/bulletinbored-core',
             'update_mirror' => 'https://extend.bulletinbored.net',
             'install_id' => Telemetry::generateInstallId(),
-            'telemetry' => true,
+            'telemetry' => !empty($_POST['telemetry_opt_in']) ? 1 : 0,
             'telemetry_url' => 'https://www.bulletinbored.net/heartbeat.php',
         ];
 
@@ -295,12 +308,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['install']) && !valida
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Installation - bulletinbored</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <link rel="icon" type="image/svg+xml" href="<?= htmlspecialchars(rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'])), '/') . '/favicon.svg', ENT_QUOTES, 'UTF-8') ?>">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet">
+    <link href="assets/vendor/bootstrap.min.css" rel="stylesheet">
+    <link href="assets/vendor/fontawesome.min.css?v=20261219" rel="stylesheet">
     <style nonce="<?= htmlspecialchars($cspNonce, ENT_QUOTES, 'UTF-8') ?>">
         :root {
             --fb-brand: #550296;
@@ -637,6 +647,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['install']) && !valida
                         <a href="install2.php" class="btn btn-outline-soft">
                             <i class="fas fa-arrow-left me-2"></i>Back
                         </a>
+                        <div class="form-check mb-3">
+                            <input type="checkbox" class="form-check-input" name="telemetry_opt_in" value="1" id="telemetry_opt_in">
+                            <label class="form-check-label" for="telemetry_opt_in">Share anonymous installation statistics (version, PHP, database, extension count). Opt-in; no content or personal data is sent.</label>
+                        </div>
                         <button type="submit" name="install" class="btn btn-brand">
                             <i class="fas fa-rocket me-2"></i>Install Now
                         </button>
@@ -686,7 +700,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['install']) && !valida
         </div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="assets/vendor/bootstrap.bundle.min.js"></script>
     <script nonce="<?= htmlspecialchars($cspNonce, ENT_QUOTES, 'UTF-8') ?>">
         document.querySelectorAll('.plugin-card input[type="checkbox"]').forEach(function (input) {
             input.addEventListener('change', function () {

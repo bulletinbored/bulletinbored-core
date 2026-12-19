@@ -260,7 +260,11 @@ class Router
                     $handler = $this->middleware['can'];
                 }
                 if ($handler === null) {
-                    continue;
+                    // Unknown middleware denies by default instead of being
+                    // silently skipped (which would bypass an authorization
+                    // gate due to a typo).
+                    $this->sendResponse(403, $wantsJson ? json_encode(['error' => 'Forbidden']) : 'Forbidden', [], $wantsJson);
+                    return;
                 }
                 $result = ($handler)($params);
                 if ($result !== null) {

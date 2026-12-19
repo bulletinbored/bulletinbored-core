@@ -10,7 +10,7 @@
  */
 
 $threadId = (int)($thread['id'] ?? 0);
-$allThreads = $GLOBALS['pdo']->query("SELECT title FROM threads WHERE id != {$threadId} ORDER BY created_at DESC LIMIT 50")->fetchAll(PDO::FETCH_COLUMN);
+$allThreads = $GLOBALS['pdo']->query("SELECT id, title FROM threads WHERE id != " . (int)$threadId . " ORDER BY created_at DESC LIMIT 100")->fetchAll();
 ?>
 
 <dialog id="move-modal" class="bb-modal">
@@ -68,12 +68,12 @@ $allThreads = $GLOBALS['pdo']->query("SELECT title FROM threads WHERE id != {$th
             <input type="hidden" name="thread_id" value="<?= $threadId ?>">
             <div class="mb-3">
                 <label class="form-label"><?= t('merge_thread') ?></label>
-                <input type="text" name="target_title" class="form-control" placeholder="<?= t('target_thread_title') ?>" required list="thread-titles">
-                <datalist id="thread-titles">
+                <select name="target_thread_id" class="form-select" required>
+                    <option value=""><?= t('target_thread_title') ?></option>
                     <?php foreach ($allThreads as $t): ?>
-                        <option value="<?= $this->e($t) ?>">
+                        <option value="<?= (int)$t['id'] ?>">#<?= (int)$t['id'] ?> — <?= $this->e($t['title']) ?></option>
                     <?php endforeach; ?>
-                </datalist>
+                </select>
                 <div class="form-text"><?= t('merge_thread_confirm') ?></div>
             </div>
             <div class="d-flex justify-content-end gap-2">

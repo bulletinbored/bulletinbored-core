@@ -307,3 +307,87 @@ function send_email($to, $subject, $body) {
     $envelope = '-f' . $mailFrom;
     return @mail($to, '=?UTF-8?B?'.base64_encode($subject).'?=', $htmlBody, $headers, $envelope);
 }
+
+
+/**
+ * Enqueue an email for deferred delivery. Falls back to direct sending when the
+ * queue table is not available (legacy/minimal schemas).
+ */
+function queue_email($to, $subject, $body): bool
+{
+    if ($to === '' || preg_match('/[\r\n]/', (string)$to) || filter_var($to, FILTER_VALIDATE_EMAIL) === false) {
+        error_log('queue_email: invalid recipient address');
+        return false;
+    }
+    $pdo = App::getInstance()->pdo ?? null;
+    if (!$pdo instanceof PDO) {
+        return send_email($to, $subject, $body);
+    }
+    try {
+        $pdo->prepare("INSERT INTO email_queue (to_email, subject, body, status, attempts, created_at) VALUES (?, ?, ?, 'pending', 0, ?)")
+            ->execute([$to, (string)$subject, (string)$body, date('Y-m-d H:i:s')]);
+    } catch (\Throwable $e) {
+        // Queue unavailable: keep the previous behaviour instead of losing mail.
+        return send_email($to, $subject, $body);
+    }
+    return true;
+}
+
+/**
+ * Process a small batch of queued emails. Safe to call opportunistically on
+ * every request; cron can call it with a larger limit.
+ */
+function process_email_queue(int $limit = 5): int
+{
+    $pdo = App::getInstance()->pdo ?? null;
+    if (!$pdo instanceof PDO) {
+        return 0;
+    }
+    $limit = max(1, min(100, $limit));
+    try {
+        $stmt = $pdo->prepare("SELECT * FROM email_queue WHERE status = 'pending' AND attempts < 5 ORDER BY id ASC LIMIT {$limit}");
+        $stmt->execute();
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (\Throwable $e) {
+        return 0;
+    }
+    $sent = 0;
+    foreach ($rows as $row) {
+        $ok = send_email($row['to_email'], $row['subject'], $row['body']);
+        try {
+            if ($ok) {
+                $pdo->prepare("UPDATE email_queue SET status = 'sent', sent_at = ?, attempts = attempts + 1, last_error = NULL WHERE id = ?")
+                    ->execute([date('Y-m-d H:i:s'), $row['id']]);
+                $sent++;
+            } else {
+                $pdo->prepare("UPDATE email_queue SET status = CASE WHEN attempts + 1 >= 5 THEN 'failed' ELSE 'pending' END, attempts = attempts + 1, last_error = ? WHERE id = ?")
+                    ->execute(['send_email returned false', $row['id']]);
+            }
+        } catch (\Throwable $e) {
+            error_log('process_email_queue: ' . $e->getMessage());
+        }
+    }
+    return $sent;
+}
+
+/**
+ * Register opportunistic queue processing after the HTTP response when possible.
+ */
+function bb_schedule_email_queue_processing(int $limit = 5): void
+{
+    static $registered = false;
+    if ($registered) {
+        return;
+    }
+    $registered = true;
+    register_shutdown_function(function () use ($limit): void {
+        try {
+            if (function_exists('fastcgi_finish_request')) {
+                @fastcgi_finish_request();
+            }
+            process_email_queue($limit);
+        } catch (\Throwable $e) {
+            // Never let mail delivery failures affect the request lifecycle.
+        }
+    });
+}

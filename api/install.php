@@ -1,5 +1,6 @@
 <?php
 header('Content-Type: application/json');
+require_once __DIR__ . '/../lib/ConfigManager.php';
 session_name('BBSESSID');
 $sessionDir = realpath(__DIR__ . '/../data/sessions') ?: (__DIR__ . '/../data/sessions');
 if (is_dir($sessionDir) && is_writable($sessionDir)) {
@@ -61,7 +62,7 @@ if (!rate_limit('admin_install', 20, 3600, (string)($_SESSION['user_id'] ?? ''))
 }
 
 $input = json_decode(file_get_contents('php://input'), true);
-if (empty($input['csrf_token']) || !hash_equals($_SESSION['csrf_token'] ?? '', $input['csrf_token'])) {
+if (empty($input['csrf_token']) || !csrf_validate_token_value((string)$input['csrf_token'], true)) {
     echo json_encode(['success' => false, 'message' => 'Invalid CSRF token']);
     exit;
 }
@@ -94,6 +95,12 @@ if (!$entry) {
     exit;
 }
 
+if (!empty($config['allow_catalog_only'])) {
+    if (($entry['official'] ?? false) !== true || ($entry['author_type'] ?? '') === 'third_party') {
+        echo json_encode(['success' => false, 'message' => 'Catalog-only mode: third-party extensions cannot be installed.']);
+        exit;
+    }
+}
 $repo = $entry['repo'] ?? '';
 if (!$repo || !preg_match('#^https?://#i', $repo)) {
     echo json_encode(['success' => false, 'message' => 'Invalid catalog repo']);
@@ -109,34 +116,18 @@ if ($tag !== null) {
     }
 }
 
-if ($type === 'plugin') {
-    $pluginManager = new PluginManager(__DIR__ . '/../plugins', __DIR__ . '/../data/plugins.json');
-    $result = $pluginManager->installFromRepo($repo, $tag, $name);
-} elseif ($type === 'theme') {
-    $themeManager = new ThemeManager(__DIR__ . '/../themes', __DIR__ . '/../data/themes.json', 'freshbored');
-    $result = $themeManager->installFromRepo($repo, $tag, $name);
-} else {
-    echo json_encode(['success' => false, 'message' => 'Invalid type']);
-    exit;
-}
-
-if ($result['success']) {
-    if ($type === 'plugin') {
-        $installed['plugins'][$name] = [
-            'name' => $name,
-            'repo' => $repo,
-            'version' => $result['manifest']['version'] ?? '1.0.0',
-            'installed_at' => date('c')
-        ];
-    } else {
-        $installed['themes'][$name] = [
-            'name' => $name,
-            'repo' => $repo,
-            'version' => $result['manifest']['version'] ?? '1.0.0',
-            'installed_at' => date('c')
-        ];
-    }
-    file_put_contents($installedPath, json_encode($installed, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+// Single installation service: repository/version and catalog-only policy are
+// resolved server-side by CatalogResolver, never from request fields.
+require_once __DIR__ . '/../lib/CatalogResolver.php';
+$result = bb_install_catalog_extension($type, $name, !empty($config['allow_catalog_only']), $tag, null, $catalog);
+if (!empty($result['success'])) {
+    $installed[$type === 'plugin' ? 'plugins' : 'themes'][$name] = [
+        'name' => $name,
+        'repo' => (string)($result['repo'] ?? $repo),
+        'version' => $result['manifest']['version'] ?? '1.0.0',
+        'installed_at' => date('c')
+    ];
+    ConfigManager::writeJson($installedPath, $installed);
 }
 
 echo json_encode($result);

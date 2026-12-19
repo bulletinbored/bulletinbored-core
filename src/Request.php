@@ -78,8 +78,9 @@ class Request
     }
 
     /**
-     * Sanitize a value: trim + stripslashes. Output escaping is the
-     * responsibility of the view layer (escape() at render time).
+     * Sanitize a value: trim only. Output escaping is the responsibility of
+     * the view layer (escape() at render time). Slashes are significant in
+     * code, paths and Markdown and must never be stripped from stored input.
      */
     public static function sanitize(mixed $value): mixed
     {
@@ -89,7 +90,7 @@ class Request
         if (!is_string($value)) {
             return $value;
         }
-        return stripslashes(trim($value));
+        return trim($value);
     }
 
     /**

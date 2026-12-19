@@ -20,8 +20,8 @@ function sidebar_categories() {
     return $stmt->fetchAll();
 }
 
-function forum_statistics() {
-    $pdo = App::getInstance()->pdo;
+function bb_compute_forum_statistics(PDO $pdo): array
+{
     return [
         'threads' => (int)$pdo->query("SELECT COUNT(*) FROM threads")->fetchColumn(),
         'posts' => (int)$pdo->query("SELECT COUNT(*) FROM posts")->fetchColumn(),
@@ -29,6 +29,103 @@ function forum_statistics() {
         'contributors' => (int)$pdo->query("SELECT COUNT(DISTINCT user_id) FROM posts")->fetchColumn(),
         'newest_member' => $pdo->query("SELECT username, avatar FROM users ORDER BY created_at DESC LIMIT 1")->fetch(),
     ];
+}
+
+function forum_statistics() {
+    $app = App::getInstance();
+    $pdo = $app->pdo;
+
+    // Tests share one process across many fixtures: never serve cached counts.
+    if (defined('BULLETIN_TEST_MODE') && BULLETIN_TEST_MODE) {
+        return bb_compute_forum_statistics($pdo);
+    }
+
+    $config = $app->config;
+    $ttl = (int)($config['stats_cache_ttl'] ?? 120);
+    if ($ttl <= 0) {
+        return bb_compute_forum_statistics($pdo);
+    }
+    $cacheDir = dirname(__DIR__, 2) . '/data/cache';
+    $key = md5(json_encode([
+        'db_driver' => $config['db_driver'] ?? '',
+        'db_name' => $config['db_name'] ?? '',
+        'db_host' => $config['db_host'] ?? '',
+        'db_path' => $config['db_path'] ?? '',
+    ]));
+    $cacheFile = $cacheDir . '/stats_' . $key . '.json';
+    if (is_file($cacheFile)) {
+        $cached = json_decode((string)@file_get_contents($cacheFile), true);
+        if (is_array($cached) && isset($cached['ts'], $cached['data']) && (time() - (int)$cached['ts']) < $ttl) {
+            return $cached['data'];
+        }
+    }
+    $stats = bb_compute_forum_statistics($pdo);
+    if (is_dir($cacheDir) || @mkdir($cacheDir, 0755, true)) {
+        $tmp = $cacheFile . '.' . bin2hex(random_bytes(4)) . '.tmp';
+        if (@file_put_contents($tmp, json_encode(['ts' => time(), 'data' => $stats], JSON_UNESCAPED_UNICODE)) !== false) {
+            @rename($tmp, $cacheFile);
+        } else {
+            @unlink($tmp);
+        }
+    }
+    return $stats;
+}
+
+/**
+ * Build a full-text search condition when the driver supports it, otherwise
+ * return null so callers fall back to LIKE.
+ *
+ * @return array{sql:string, params:array<int,string>}|null
+ */
+function bb_search_condition(PDO $pdo, string $query, string $alias = 't'): ?array
+{
+    static $hasFts = [];
+    $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $key = spl_object_id($pdo) . ':' . $driver;
+    $trimmed = trim($query);
+    if ($trimmed === '') {
+        return null;
+    }
+    try {
+        if (!array_key_exists($key, $hasFts)) {
+            if ($driver === 'sqlite') {
+                $stmt = $pdo->query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'threads_fts'");
+                $hasFts[$key] = $stmt !== false && $stmt->fetchColumn() !== false;
+            } elseif ($driver === 'mysql') {
+                $stmt = $pdo->prepare("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'threads' AND INDEX_NAME = 'idx_threads_fulltext'");
+                $stmt->execute();
+                $hasFts[$key] = (int)$stmt->fetchColumn() > 0;
+            } else {
+                $hasFts[$key] = false;
+            }
+        }
+    } catch (Throwable $e) {
+        $hasFts[$key] = false;
+    }
+    if (empty($hasFts[$key])) {
+        return null;
+    }
+    $terms = preg_split('/\s+/', $trimmed) ?: [];
+    $terms = array_values(array_filter(array_map(fn($t) => preg_replace('/[^\pL\pN_-]/u', '', (string)$t), $terms), fn($t) => $t !== ''));
+    if ($terms === []) {
+        return null;
+    }
+    try {
+        if ($driver === 'sqlite') {
+            $match = implode(' AND ', array_map(fn($t) => '"' . str_replace('"', '""', $t) . '"*', $terms));
+            return [
+                'sql' => "{$alias}.id IN (SELECT rowid FROM threads_fts WHERE threads_fts MATCH ?)",
+                'params' => [$match],
+            ];
+        }
+        $match = implode(' ', array_map(fn($t) => '+' . $t . '*', $terms));
+        return [
+            'sql' => "MATCH({$alias}.title, {$alias}.content) AGAINST (? IN BOOLEAN MODE)",
+            'params' => [$match],
+        ];
+    } catch (Throwable $e) {
+        return null;
+    }
 }
 
 function thread_sort_options() {
@@ -73,9 +170,15 @@ function fetch_threads(array $opts = []) {
         $params[] = $categoryId;
     }
     if ($search) {
-        $where[] = "(t.title LIKE ? OR t.content LIKE ?)";
-        $params[] = "%{$search}%";
-        $params[] = "%{$search}%";
+        $fulltext = bb_search_condition($pdo, (string)$search, 't');
+        if ($fulltext !== null) {
+            $where[] = $fulltext['sql'];
+            $params = array_merge($params, $fulltext['params']);
+        } else {
+            $where[] = "(t.title LIKE ? OR t.content LIKE ?)";
+            $params[] = "%{$search}%";
+            $params[] = "%{$search}%";
+        }
     }
 
     // Core-enforced visibility: works for classic threads and for social posts,
@@ -97,12 +200,18 @@ function fetch_threads(array $opts = []) {
     $whereSql = implode(' AND ', $where);
 
     $orderBy = match($sort) {
-        'replies' => '(SELECT COUNT(*) FROM posts WHERE thread_id = t.id) DESC, t.id DESC',
+        'replies' => "(SELECT COUNT(*) FROM posts WHERE thread_id = t.id AND status = 'visible') DESC, t.id DESC",
         'views' => 't.views DESC, t.id DESC',
         'newest' => 't.created_at DESC, t.id DESC',
         'oldest' => 't.created_at ASC, t.id ASC',
         default => 't.updated_at DESC, t.id DESC',
     };
+    if (!empty($opts['sticky_first'])) {
+        $stickyExpr = function_exists('bb_thread_flags_supported') && bb_thread_flags_supported($pdo)
+            ? "(CASE WHEN t.is_sticky = 1 OR t.status = 'sticky' THEN 0 ELSE 1 END)"
+            : "(CASE WHEN t.status = 'sticky' THEN 0 ELSE 1 END)";
+        $orderBy = "{$stickyExpr} ASC, {$orderBy}";
+    }
 
     // Let plugins provide the ordering clause for their own sort keys
     // (e.g. updownbored's "votes" sorts by summed post vote score).

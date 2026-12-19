@@ -14,6 +14,14 @@
         </div>
     </header>
 
+    <?php if (!empty($_SESSION['profile_success'] ?? '')): ?>
+        <div class="alert alert-success"><i class="fas fa-check-circle me-2"></i><?= escape($_SESSION['profile_success']) ?></div>
+        <?php unset($_SESSION['profile_success']); ?>
+    <?php endif; ?>
+    <?php if (!empty($_SESSION['profile_error'] ?? '')): ?>
+        <div class="alert alert-danger"><i class="fas fa-exclamation-circle me-2"></i><?= escape($_SESSION['profile_error']) ?></div>
+        <?php unset($_SESSION['profile_error']); ?>
+    <?php endif; ?>
     <?php if (!empty($_SESSION['avatar_upload_success'] ?? '')): ?>
         <div class="alert alert-success"><i class="fas fa-check-circle me-2"></i><?= escape($_SESSION['avatar_upload_success']) ?></div>
         <?php unset($_SESSION['avatar_upload_success']); ?>
@@ -64,6 +72,45 @@
                     <form method="POST" action="<?= url('remove_avatar') ?>" class="mt-2">
                         <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
                         <button type="submit" class="btn btn-outline-danger w-100"><i class="fas fa-trash-alt me-2"></i><?= t('remove_avatar') ?></button>
+                    </form>
+                <?php endif; ?>
+            </section>
+        </div>
+    </div>
+
+    <div class="row g-4 mt-1">
+        <div class="col-lg-7">
+            <section class="panel">
+                <h2 class="panel-title"><?= t('two_factor_auth') ?></h2>
+                <?php if (!empty($totpEnabled)): ?>
+                    <p><?= t('two_factor_enabled_desc') ?></p>
+                    <form method="POST" action="<?= url('update_profile') ?>">
+                        <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
+                        <input type="hidden" name="totp_action" value="disable">
+                        <div class="mb-3">
+                            <label class="form-label"><?= t('current_password') ?></label>
+                            <input type="password" name="totp_password" class="form-control" autocomplete="current-password" required>
+                        </div>
+                        <button type="submit" class="btn btn-outline-danger"><?= t('disable_two_factor') ?></button>
+                    </form>
+                <?php else: ?>
+                    <p><?= t('two_factor_setup_desc') ?></p>
+                    <?php if (!empty($totpSetupSecret)): ?>
+                        <p class="mb-1"><strong><?= t('two_factor_secret') ?>:</strong> <code><?= escape($totpSetupSecret) ?></code></p>
+                        <p class="small text-muted text-break"><?= escape($totpProvisioningUri ?? '') ?></p>
+                    <?php endif; ?>
+                    <form method="POST" action="<?= url('update_profile') ?>">
+                        <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
+                        <input type="hidden" name="totp_action" value="enable">
+                        <div class="mb-3">
+                            <label class="form-label"><?= t('current_password') ?></label>
+                            <input type="password" name="totp_password" class="form-control" autocomplete="current-password" required>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label"><?= t('totp_code') ?></label>
+                            <input type="text" name="totp_code" class="form-control" inputmode="numeric" maxlength="6" required>
+                        </div>
+                        <button type="submit" class="btn btn-brand"><?= t('enable_two_factor') ?></button>
                     </form>
                 <?php endif; ?>
             </section>

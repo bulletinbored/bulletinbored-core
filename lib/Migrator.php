@@ -84,6 +84,44 @@ class Migrator
     }
 
     /**
+     * Whether the migrations tracking table already exists.
+     */
+    public function migrationsTableExists(): bool
+    {
+        try {
+            $driver = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+            if ($driver === 'mysql') {
+                $stmt = $this->pdo->prepare("
+                    SELECT COUNT(*) FROM information_schema.TABLES
+                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'migrations'
+                ");
+                $stmt->execute();
+                return (int)$stmt->fetchColumn() > 0;
+            }
+            $stmt = $this->pdo->query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'migrations'");
+            return $stmt !== false && $stmt->fetchColumn() !== false;
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /**
+     * Cheap schema-version check: true only when at least one migration is
+     * pending (or the tracking table does not exist yet).
+     */
+    public function needsMigration(): bool
+    {
+        if (!$this->migrationsTableExists()) {
+            return true;
+        }
+        try {
+            return $this->getPending() !== [];
+        } catch (\Throwable $e) {
+            return true;
+        }
+    }
+
+    /**
      * Create the migrations tracking table if it doesn't exist.
      */
     public function ensureMigrationsTable(): void
@@ -270,6 +308,9 @@ class Migrator
     {
         $instance = $this->loadMigration($migration['path']);
         $transactional = $this->supportsTransactionalDdl();
+        if (method_exists($instance, 'useTransaction') && !$instance->useTransaction($this->pdo)) {
+            $transactional = false;
+        }
 
         $this->markStarted($migration['name'], $batch, !$transactional);
 
@@ -511,9 +552,83 @@ class Migrator
      * @return array Names of migrations that were run.
      * @throws RuntimeException if locking fails or a migration fails.
      */
+    /**
+     * Best-effort database backup before pending migrations run.
+     */
+    private function backupBeforeMigrations(): void
+    {
+        try {
+            $driver = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+            $backupDir = dirname(__DIR__) . '/data/backups';
+            if ($driver === 'sqlite') {
+                $stmt = $this->pdo->query('PRAGMA database_list');
+                $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+                $file = '';
+                foreach ($rows as $row) {
+                    if (($row['name'] ?? '') === 'main') {
+                        $file = (string)($row['file'] ?? '');
+                        break;
+                    }
+                }
+                if ($file === '' || !is_file($file)) {
+                    return;
+                }
+                if (!is_dir($backupDir) && !@mkdir($backupDir, 0755, true) && !is_dir($backupDir)) {
+                    return;
+                }
+                $dest = $backupDir . '/pre_migration_' . date('Ymd_His') . '_' . basename($file);
+                if (!@copy($file, $dest)) {
+                    error_log('Migrator: could not back up SQLite database before migrations');
+                }
+                return;
+            }
+            if ($driver === 'mysql' && class_exists('App', false)) {
+                $config = App::getInstance()->config;
+                if (empty($config['db_name']) || !function_exists('exec')) {
+                    return;
+                }
+                $disabled = (string)ini_get('disable_functions');
+                if (str_contains($disabled, 'exec')) {
+                    return;
+                }
+                if (!is_dir($backupDir) && !@mkdir($backupDir, 0755, true) && !is_dir($backupDir)) {
+                    return;
+                }
+                $dest = $backupDir . '/pre_migration_' . date('Ymd_His') . '.sql';
+                $cmd = sprintf(
+                    'mysqldump --single-transaction --quick -h %s -u %s %s %s > %s 2>/dev/null',
+                    escapeshellarg((string)($config['db_host'] ?? 'localhost')),
+                    escapeshellarg((string)($config['db_user'] ?? '')),
+                    !empty($config['db_pass']) ? '-p' . escapeshellarg((string)$config['db_pass']) : '',
+                    escapeshellarg((string)$config['db_name']),
+                    escapeshellarg($dest)
+                );
+                @exec($cmd, $out, $ret);
+                if ($ret !== 0) {
+                    @unlink($dest);
+                    error_log('Migrator: mysqldump unavailable/failed; pre-migration backup skipped');
+                }
+            }
+        } catch (Throwable $e) {
+            error_log('Migrator: pre-migration backup failed: ' . $e->getMessage());
+        }
+    }
+
     public function migrate(): array
     {
-        $this->ensureMigrationsTable();
+        // Fast path: the overwhelming majority of requests have no pending
+        // migrations. Avoid the lock and the filesystem scan entirely then.
+        if ($this->migrationsTableExists() && !$this->needsMigration()) {
+            return [];
+        }
+
+        if (!$this->migrationsTableExists()) {
+            $this->ensureMigrationsTable();
+        }
+
+        if (!$this->needsMigration()) {
+            return [];
+        }
 
         $lockFile = $this->getLockFile();
         $lockHandle = fopen($lockFile, 'c');
@@ -522,9 +637,11 @@ class Migrator
             throw new RuntimeException("Cannot create migration lock file: {$lockFile}");
         }
 
-        if (!flock($lockHandle, LOCK_EX | LOCK_NB)) {
+        // Blocking lock: a concurrent request waits for the migration to
+        // finish instead of failing with a 500, then re-checks pending work.
+        if (!flock($lockHandle, LOCK_EX)) {
             fclose($lockHandle);
-            throw new RuntimeException("Another migration is already running. Lock file: {$lockFile}");
+            throw new RuntimeException("Cannot acquire migration lock: {$lockFile}");
         }
 
         $pending = $this->getPending();
@@ -534,6 +651,8 @@ class Migrator
             fclose($lockHandle);
             return [];
         }
+
+        $this->backupBeforeMigrations();
 
         try {
             $this->assertInterruptedMigrationsAreRetryable($pending);
@@ -579,9 +698,9 @@ class Migrator
             throw new RuntimeException("Cannot create migration lock file: {$lockFile}");
         }
 
-        if (!flock($lockHandle, LOCK_EX | LOCK_NB)) {
+        if (!flock($lockHandle, LOCK_EX)) {
             fclose($lockHandle);
-            throw new RuntimeException("Another migration is already running. Lock file: {$lockFile}");
+            throw new RuntimeException("Cannot acquire migration lock: {$lockFile}");
         }
 
         try {

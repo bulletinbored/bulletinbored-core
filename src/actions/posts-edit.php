@@ -112,13 +112,18 @@ function handle_reply_post(): \Bulletin\Response|bool
         $parentAuthorId = (int)($parentRow['user_id'] ?? 0);
     }
 
-    if ($thread['status'] === 'locked' && !$authz->can((int)$_SESSION['user_id'], 'threads.lock')) {
+    if (bb_thread_is_locked($thread) && !$authz->can((int)$_SESSION['user_id'], 'threads.lock')) {
         $_SESSION['reply_error'] = 'Thread is locked';
         return redirect(url('thread', ['id' => $threadId]));
     }
 
     if (!can_view_thread($thread['status']) || !bb_can_view_thread($thread)) {
         throw new \Bulletin\ForbiddenException('Not authorized to reply to this thread');
+    }
+    if (($thread['category_id'] ?? null) !== null
+        && (int)$thread['category_id'] > 0
+        && !can_post_in_category($pdo, (int)$thread['category_id'], $userId)) {
+        throw new \Bulletin\ForbiddenException(t('not_authorized_category'));
     }
 
     $postData = [
@@ -302,6 +307,9 @@ function handle_delete_post(array $params = []): \Bulletin\Response|bool
     $pdo->prepare("UPDATE posts SET parent_id = ? WHERE parent_id = ?")
         ->execute([$post['parent_id'] ?? null, $postId]);
 
+    // Remove attachment rows and physical files before the post disappears
+    // (a DB cascade would delete the rows but leave the files on disk).
+    bb_delete_uploads_for_posts($pdo, [$postId]);
     $pdo->prepare("DELETE FROM posts WHERE id = ?")->execute([$postId]);
 
     if (isset($pluginManager)) {
@@ -374,6 +382,13 @@ function handle_edit_thread(string $method, array $params = []): \Bulletin\Respo
             if (isset($pluginManager)) {
                 $pluginManager->runHook('thread_after_update', $threadId, $updateData, $thread);
             }
+            if (array_key_exists('visibility', $updateData) || array_key_exists('status', $updateData)) {
+                try {
+                    bb_prune_thread_notifications($pdo, $threadId);
+                } catch (\Throwable $e) {
+                    // Notification cleanup must not break editing.
+                }
+            }
         }
 
         $slug = slugify($thread['title'] ?? '');
@@ -436,8 +451,7 @@ function handle_delete_thread(array $params = []): \Bulletin\Response|bool
         $pluginManager->runHook('thread_before_delete', $threadId, $thread);
     }
 
-    $pdo->prepare("DELETE FROM posts WHERE thread_id = ?")->execute([$threadId]);
-    $pdo->prepare("DELETE FROM threads WHERE id = ?")->execute([$threadId]);
+    bb_delete_thread_cascade($pdo, $threadId);
 
     if (isset($pluginManager)) {
         $pluginManager->runHook('thread_after_delete', $threadId, $thread);

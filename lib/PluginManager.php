@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/AtomicFile.php';
+
 require_once __DIR__ . '/Version.php';
 require_once __DIR__ . '/PackageInstaller.php';
 require_once __DIR__ . '/PluginDiscovery.php';
@@ -102,7 +104,7 @@ class PluginManager
         if (!is_dir($dir)) {
             mkdir($dir, 0755, true);
         }
-        file_put_contents($this->manifestPath, json_encode($this->manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        AtomicFile::write($this->manifestPath, json_encode($this->manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
     }
 
     public function discover(): array

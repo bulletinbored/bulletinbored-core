@@ -10,10 +10,24 @@ require_once __DIR__ . '/App.php';
 
 function generate_csrf_token(): string
 {
-    if (empty($_SESSION['csrf_token'])) {
-        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    if (!is_array($_SESSION['csrf_pool'] ?? null)) {
+        $_SESSION['csrf_pool'] = [];
     }
-    return $_SESSION['csrf_token'];
+    $now = time();
+    // Drop expired tokens and cap the pool so multi-tab forms stay valid
+    // without allowing unbounded session growth.
+    foreach ($_SESSION['csrf_pool'] as $tok => $ts) {
+        if (!is_int($ts) || ($now - $ts) > 7200) {
+            unset($_SESSION['csrf_pool'][$tok]);
+        }
+    }
+    if (count($_SESSION['csrf_pool']) >= 64) {
+        $_SESSION['csrf_pool'] = array_slice($_SESSION['csrf_pool'], -32, null, true);
+    }
+    $token = bin2hex(random_bytes(32));
+    $_SESSION['csrf_pool'][$token] = $now;
+    $_SESSION['csrf_token'] = $token;
+    return $token;
 }
 
 function validate_csrf_token(string $token): bool
@@ -24,14 +38,37 @@ function validate_csrf_token(string $token): bool
     return hash_equals($_SESSION['csrf_token'], $token);
 }
 
-function csrf_validate_request(): bool
+/**
+ * Validate a token value, accepting either the current token or an unexpired
+ * token issued to another rendered form (multi-tab support). Optionally
+ * consumes the token and rotates the current one.
+ */
+function csrf_validate_token_value(string $token, bool $consume = false): bool
 {
-    $token = $_POST['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '';
-    if (!validate_csrf_token($token)) {
+    if ($token === '') {
         return false;
     }
-    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    $valid = validate_csrf_token($token);
+    if (!$valid) {
+        $pool = $_SESSION['csrf_pool'] ?? [];
+        if (is_array($pool) && isset($pool[$token]) && (time() - (int)$pool[$token]) <= 7200) {
+            $valid = true;
+        }
+    }
+    if (!$valid) {
+        return false;
+    }
+    if ($consume) {
+        unset($_SESSION['csrf_pool'][$token]);
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    }
     return true;
+}
+
+function csrf_validate_request(): bool
+{
+    $token = (string)($_POST['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
+    return csrf_validate_token_value($token, true);
 }
 
 function csrf_field(): string
@@ -45,40 +82,10 @@ function csrf_field(): string
  */
 function rate_limit_client_ip(): string
 {
-    $remoteAddr = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
-    $config = App::getInstance()->config;
-    $trusted = (array)($config['trusted_proxies'] ?? ['127.0.0.1', '::1']);
-
-    $isTrusted = false;
-    foreach ($trusted as $proxy) {
-        if (str_contains($proxy, '/')) {
-            if (trusted_proxies_ip_in_cidr($remoteAddr, $proxy)) {
-                $isTrusted = true;
-                break;
-            }
-        } elseif ($remoteAddr === $proxy) {
-            $isTrusted = true;
-            break;
-        }
+    if (function_exists('trusted_proxies_client_ip')) {
+        return trusted_proxies_client_ip();
     }
-
-    if (!$isTrusted || empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-        return $remoteAddr;
-    }
-
-    // Assumption: the trusted proxy records the client as the first value of
-    // X-Forwarded-For (client, proxy1, proxy2). Only the first syntactically
-    // valid address is used. If you chain several proxies, list every hop in
-    // `trusted_proxies` and ensure the front proxy normalises/appends the
-    // header as expected — see the Security Model documentation.
-    foreach (explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR']) as $candidate) {
-        $candidate = trim($candidate);
-        if ($candidate !== '' && filter_var($candidate, FILTER_VALIDATE_IP) !== false) {
-            return $candidate;
-        }
-    }
-
-    return $remoteAddr;
+    return $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
 }
 
 /**
@@ -303,7 +310,7 @@ function log_security_event(string $event, array $context = []): void
     if (!is_dir($logDir) || !is_writable($logDir)) {
         return;
     }
-    $ip = $_SERVER['REMOTE_ADDR'] ?? ($_SERVER['HTTP_X_FORWARDED_FOR'] ?? '');
+    $ip = function_exists('rate_limit_client_ip') ? rate_limit_client_ip() : ($_SERVER['REMOTE_ADDR'] ?? '');
     $line = sprintf(
         "[%s] %s ip=%s %s\n",
         date('c'),
@@ -311,7 +318,14 @@ function log_security_event(string $event, array $context = []): void
         $ip,
         json_encode($context, JSON_UNESCAPED_UNICODE)
     );
-    @file_put_contents($logDir . '/security.log', $line, FILE_APPEND | LOCK_EX);
+    $logFile = $logDir . '/security.log';
+    if (is_file($logFile)) {
+        clearstatcache(true, $logFile);
+        if ((int)@filesize($logFile) > 2097152) {
+            @rename($logFile, $logFile . '.1');
+        }
+    }
+    @file_put_contents($logFile, $line, FILE_APPEND | LOCK_EX);
 }
 
 function log_admin_action(string $action, array $context = []): void

@@ -3,6 +3,7 @@
 function handle_admin_langs(string $method)
 {
     global $config, $pdo;
+    bb_require_permission('langs.manage');
 
     $langMetaPath = __DIR__ . '/../../../data/lang-meta.json';
     $langMirrorBase = !empty($config['update_mirror']) ? rtrim($config['update_mirror'], '/') : 'https://extend.bulletinbored.net';
@@ -23,7 +24,8 @@ function handle_admin_langs(string $method)
             $path = $langMetaPath ?: __DIR__ . '/../../../data/lang-meta.json';
             $meta = loadLangMeta($path);
             $meta[$code] = ['sha' => $sha, 'updated' => date('c')];
-            @file_put_contents($path, json_encode($meta, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+            require_once __DIR__ . '/../../../lib/AtomicFile.php';
+            AtomicFile::write($path, json_encode($meta, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
         }
     }
 
@@ -51,9 +53,12 @@ function handle_admin_langs(string $method)
                     $installedLangs[] = basename($file, '.json');
                 }
                 $config['available_langs'] = array_values(array_unique($installedLangs));
-                file_put_contents(__DIR__ . '/../../../config.json', json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
-                $_SESSION['lang_success'] = 'Language settings saved';
-                return redirect(url('admin_langs'));
+                if (!ConfigManager::save($config)) {
+                    $langError = 'Failed to save language settings: check config.json permissions and disk space';
+                } else {
+                    $_SESSION['lang_success'] = 'Language settings saved';
+                    return redirect(url('admin_langs'));
+                }
             } elseif (isset($_POST['upload_lang']) && !empty($_FILES['lang_file']['tmp_name'])) {
                 $langCode = preg_replace('/[^a-z_]/', '', strtolower($_POST['lang_code'] ?? ''));
                 if ($langCode === '') {
@@ -79,11 +84,15 @@ function handle_admin_langs(string $method)
                             }
                             if (!$valid) {
                                 $langError = 'Language file must be a JSON array of "key": "translation" strings';
-                            } elseif (move_uploaded_file($_FILES['lang_file']['tmp_name'], $dest)) {
-                                $_SESSION['lang_success'] = 'Language file uploaded: '.escape($langCode);
-                                return redirect(url('admin_langs'));
                             } else {
-                                $langError = 'Failed to upload language file';
+                                require_once __DIR__ . '/../../../lib/AtomicFile.php';
+                                $encoded = json_encode($decoded, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                                if (is_string($encoded) && AtomicFile::write($dest, $encoded)) {
+                                    $_SESSION['lang_success'] = 'Language file uploaded: '.escape($langCode);
+                                    return redirect(url('admin_langs'));
+                                } else {
+                                    $langError = 'Failed to upload language file';
+                                }
                             }
                         }
                     }
@@ -154,8 +163,10 @@ function handle_admin_langs(string $method)
                                 } elseif (!is_writable(dirname($dest))) {
                                     $langError = 'Language directory is not writable. Please check permissions.';
                                 } else {
-                                    $written = @file_put_contents($dest, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
-                                    if ($written === false) {
+                                    require_once __DIR__ . '/../../../lib/AtomicFile.php';
+                                    $encoded = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                                    $written = is_string($encoded) && AtomicFile::write($dest, $encoded);
+                                    if (!$written) {
                                         $langError = 'Failed to save language file';
                                     } else {
                                         saveLangMeta($langCode, $remoteSha);

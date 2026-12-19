@@ -3,6 +3,7 @@
 function handle_admin_plugins(string $method): \Bulletin\Response|bool
 {
     global $config, $pluginManager, $updateManager;
+    bb_require_permission('plugins.manage');
 
     $adminPluginError = '';
     $adminPluginSuccess = '';
@@ -12,12 +13,26 @@ function handle_admin_plugins(string $method): \Bulletin\Response|bool
         } elseif (!rate_limit('admin_plugins', 20, 3600, (string)($_SESSION['user_id'] ?? 0))) {
             $adminPluginError = 'You are performing too many plugin operations. Please try again later.';
         } else {
-            if (isset($_POST['save_plugin_settings'])) {
+            if (isset($_POST['toggle_safe_mode'])) {
+                $safeFile = __DIR__ . '/../../../data/.safe_mode';
+                if (is_file($safeFile)) {
+                    @unlink($safeFile);
+                    $adminPluginSuccess = 'Plugin recovery mode disabled';
+                    log_admin_action('plugin_safe_mode_disable');
+                } else {
+                    @file_put_contents($safeFile, (string)time());
+                    $adminPluginSuccess = 'Plugin recovery mode enabled: reload the admin panel without plugins, then disable or remove the problematic plugin';
+                    log_admin_action('plugin_safe_mode_enable');
+                }
+            } elseif (isset($_POST['save_plugin_settings'])) {
                 $config['allow_catalog_only'] = !empty($_POST['allow_catalog_only']) ? 1 : 0;
                 $config['plugin_verify_files'] = !empty($_POST['plugin_verify_files']) ? 1 : 0;
 
-                file_put_contents(__DIR__ . '/../../../config.json', json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
-                $adminPluginSuccess = t('settings_saved');
+                if (ConfigManager::save($config)) {
+                    $adminPluginSuccess = t('settings_saved');
+                } else {
+                    $adminPluginError = 'Failed to save settings';
+                }
             } elseif (isset($_POST['install_plugin']) && !empty($_FILES['plugin_zip']['tmp_name'])) {
                 if (!empty($config['allow_catalog_only'])) {
                     $adminPluginError = 'Catalog-only mode: direct ZIP installation is disabled. Install plugins from the official catalog.';
@@ -33,32 +48,14 @@ function handle_admin_plugins(string $method): \Bulletin\Response|bool
                     }
                 }
             } elseif (isset($_POST['install_from_catalog'])) {
-                $repo = $_POST['repo'] ?? '';
+                require_once __DIR__ . '/../../../lib/CatalogResolver.php';
                 $tag = $_POST['tag'] ?? null;
-                $name = strtolower($_POST['plugin_name'] ?? '');
-                $catalogAllowed = true;
-                if (!empty($config['allow_catalog_only'])) {
-                    $catalog = isset($updateManager) ? $updateManager->getCatalog() : (json_decode((string)@file_get_contents(__DIR__ . '/../../../data/catalog.json'), true) ?: []);
-                    $catalogItem = array_values(array_filter($catalog, fn($i) => strtolower($i['name'] ?? '') === $name && strtolower($i['type'] ?? '') === 'plugin'));
-                    if (empty($catalogItem)) {
-                        $adminPluginError = 'Catalog-only mode: this entry is not present in the catalog.';
-                        $catalogAllowed = false;
-                    } elseif (($catalogItem[0]['official'] ?? false) !== true || ($catalogItem[0]['author_type'] ?? '') === 'third_party') {
-                        $adminPluginError = 'Catalog-only mode: third-party plugins cannot be installed. Only bulletinbored team plugins are allowed.';
-                        $catalogAllowed = false;
-                    }
-                }
-                if ($catalogAllowed) {
-                    if ($repo === '' || $name === '') {
-                        $adminPluginError = 'Invalid catalog item';
-                    } else {
-                        $result = $pluginManager->installFromRepo($repo, $tag, $name);
-                        if ($result['success']) {
-                            $adminPluginSuccess = 'Installed from catalog';
-                        } else {
-                            $adminPluginError = $result['message'];
-                        }
-                    }
+                $name = strtolower(trim($_POST['plugin_name'] ?? ''));
+                $result = bb_install_catalog_extension('plugin', $name, !empty($config['allow_catalog_only']), $tag, $_POST['repo'] ?? null);
+                if (!empty($result['success'])) {
+                    $adminPluginSuccess = 'Installed from catalog';
+                } else {
+                    $adminPluginError = $result['message'];
                 }
             } elseif (isset($_POST['delete_plugin'])) {
                 $pluginName = $_POST['plugin_name'] ?? '';
@@ -110,7 +107,7 @@ function handle_admin_plugins(string $method): \Bulletin\Response|bool
             $key = strtolower($removed);
             unset($installed['plugins'][$key]);
         }
-        file_put_contents($installedPath, json_encode($installed, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        ConfigManager::writeJson($installedPath, $installed);
     }
     include __DIR__ . '/../../../views/admin_plugins.php';
     return true;

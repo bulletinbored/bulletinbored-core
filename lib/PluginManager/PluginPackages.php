@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/../AtomicFile.php';
+
 /**
  * PluginPackages — install, update, uninstall and delete operations for
  * PluginManager.
@@ -122,7 +124,7 @@ trait PluginPackages
         } else {
             $data['plugins'][$key] = $record;
         }
-        file_put_contents($path, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        AtomicFile::write($path, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
     }
 
     private function removeInstalledRecord(string $key): void
@@ -142,7 +144,7 @@ trait PluginPackages
                 continue;
             }
             unset($data['plugins'][$key]);
-            file_put_contents($path, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+            AtomicFile::write($path, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
         }
     }
 
@@ -277,7 +279,8 @@ trait PluginPackages
 
         // Same integrity check PackageInstaller runs for ZIP installs.
         $app = App::getInstance();
-        $verifyFiles = !isset($app->config['plugin_verify_files']) || $app->config['plugin_verify_files'] !== false;
+        $verifyFiles = !array_key_exists('plugin_verify_files', $app->config)
+            || PackageInstaller::configFlagEnabled($app->config['plugin_verify_files'], true);
         if ($verifyFiles) {
             $check = $this->installer->verifyInstalledFiles($stagingDir);
             if (empty($check['success'])) {
@@ -604,6 +607,6 @@ trait PluginPackages
         if (!is_dir(dirname($installedPath))) {
             @mkdir(dirname($installedPath), 0755, true);
         }
-        file_put_contents($installedPath, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        AtomicFile::write($installedPath, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
     }
 }

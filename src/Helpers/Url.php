@@ -13,24 +13,52 @@ function slugify($text) {
     return empty($text) ? 'n-a' : $text;
 }
 
-function url($action, $params = [], $absolute = false) {
-    $base = base_url();
-    if ($absolute) {
-        $configBase = App::getInstance()->config['base_url'] ?? '';
-        if (!empty($configBase)) {
-            $base = rtrim($configBase, '/');
-        } else {
-            $scheme = 'http';
-            if (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') {
-                $scheme = 'https';
-            } elseif (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') {
-                $scheme = 'https';
-            }
-            $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-            $host = preg_replace('/[\x00-\x1F\x7F\r\n\/]/', '', $host);
-            $base = $scheme . '://' . $host . $base;
+function bb_is_valid_http_url(string $url): bool
+{
+    $parts = parse_url($url);
+    if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+        return false;
+    }
+    if (!in_array(strtolower($parts['scheme']), ['http', 'https'], true)) {
+        return false;
+    }
+    return filter_var($parts['host'], FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) !== false
+        || filter_var($parts['host'], FILTER_VALIDATE_IP) !== false
+        || $parts['host'] === 'localhost';
+}
+
+/**
+ * Canonical public URL of the application (scheme + host + optional path).
+ * Returns null when no canonical URL has been configured.
+ */
+function bb_app_url(): ?string
+{
+    $config = App::getInstance()->config;
+    foreach (['app_url', 'base_url'] as $key) {
+        $candidate = trim((string)($config[$key] ?? ''));
+        if ($candidate !== '' && preg_match('#^https?://#i', $candidate) && bb_is_valid_http_url($candidate)) {
+            return rtrim($candidate, '/');
         }
     }
+    return null;
+}
+
+/**
+ * Build an absolute URL from the configured canonical origin only.
+ * Used for security-sensitive links (password reset, email verification).
+ */
+function bb_canonical_absolute_url(string $action, array $params = []): ?string
+{
+    $canonical = bb_app_url();
+    if ($canonical === null) {
+        error_log('bb_canonical_absolute_url: app_url/base_url is not configured; refusing host-header-derived URL');
+        return null;
+    }
+    return bb_build_url($canonical, $action, $params);
+}
+
+function bb_build_url(string $base, string $action, array $params = []): string
+{
     $query = $params;
     switch ($action) {
         case 'thread':
@@ -174,6 +202,23 @@ function url($action, $params = [], $absolute = false) {
         default:
             return $base . '/' . ltrim($action, '/') . (!empty($query) ? '?' . http_build_query($query) : '');
     }
+}
+
+function url($action, $params = [], $absolute = false): string
+{
+    $base = base_url();
+    if ($absolute) {
+        $canonical = bb_app_url();
+        if ($canonical !== null) {
+            $base = $canonical;
+        } else {
+            $scheme = request_is_https() ? 'https' : 'http';
+            $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+            $host = preg_replace('/[\x00-\x1F\x7F\r\n\/]/', '', (string)$host);
+            $base = $scheme . '://' . $host . $base;
+        }
+    }
+    return bb_build_url($base, $action, $params);
 }
 
 function current_route_action(): string

@@ -203,7 +203,10 @@ function test_trusted_proxies(): Test
     $_SERVER['REMOTE_ADDR'] = '192.168.1.100';
     $_SERVER['HTTP_X_FORWARDED_FOR'] = '10.0.0.1, 10.0.0.2, 10.0.0.3';
     $ip = rate_limit_client_ip();
-    $t->assertEquals('First IP in chain is client', '10.0.0.1', $ip);
+    $t->assertEquals('Rightmost untrusted proxy hop is client', '10.0.0.3', $ip);
+    $_SERVER['HTTP_X_FORWARDED_FOR'] = '6.6.6.6, 10.0.0.1';
+    $ip = rate_limit_client_ip();
+    $t->assertEquals('Client-injected left entry is ignored', '10.0.0.1', $ip);
 
     // Restore original server vars
     if ($origRemoteAddr !== null) $_SERVER['REMOTE_ADDR'] = $origRemoteAddr;
