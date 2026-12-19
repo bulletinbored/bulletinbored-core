@@ -239,8 +239,9 @@ function handle_thread_view(array $params = []): \Bulletin\Response|bool
         // chunk (reply_chunk=2, 3, ...) instead of loading an entire branch in
         // one request.
         $nestedRepliesLimit = max(1, (int)($config['nested_replies_limit'] ?? 30));
+        $maxReplyChunks = max(1, (int)($config['nested_replies_max_chunks'] ?? 100));
         $expandedRoot = (int)($_GET['show_replies'] ?? 0);
-        $requestedChunk = max(1, min(100, (int)($_GET['reply_chunk'] ?? 1)));
+        $requestedChunk = max(1, min($maxReplyChunks, (int)($_GET['reply_chunk'] ?? 1)));
         $moreReplies = [];
         foreach ($rootPosts as $rootPost) {
             $rootId = (int)$rootPost['id'];
@@ -253,7 +254,7 @@ function handle_thread_view(array $params = []): \Bulletin\Response|bool
                 $remaining = $branchLimit - $loaded;
                 if ($remaining <= 0) {
                     $probe = bb_fetch_thread_posts($pdo, $threadId, $frontier, false, 1);
-                    if ($probe !== []) {
+                    if ($probe !== [] && $chunk < $maxReplyChunks) {
                         $moreReplies[$rootId] = $chunk + 1;
                     }
                     break;
@@ -281,7 +282,9 @@ function handle_thread_view(array $params = []): \Bulletin\Response|bool
                     $loaded++;
                 }
                 if ($truncated) {
-                    $moreReplies[$rootId] = $chunk + 1;
+                    if ($chunk < $maxReplyChunks) {
+                        $moreReplies[$rootId] = $chunk + 1;
+                    }
                     break;
                 }
                 $frontier = $next;

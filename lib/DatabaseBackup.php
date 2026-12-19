@@ -109,7 +109,42 @@ function bb_backup_database_sqlite(?PDO $pdo, array $config, string $backupDir, 
 }
 
 /**
+ * Write the exact byte count to the dump stream, failing on short writes.
+ *
+ * @param resource $fp
+ */
+function bb_backup_write($fp, string $data): void
+{
+    $length = strlen($data);
+    $written = 0;
+    while ($written < $length) {
+        $chunk = $written === 0 && $length <= 1048576 ? $data : substr($data, $written, 1048576);
+        $result = @fwrite($fp, $chunk);
+        if ($result === false || $result === 0) {
+            throw new RuntimeException('write failed (disk full or I/O error)');
+        }
+        $written += $result;
+    }
+}
+
+function bb_backup_mysql_ident(string $name): string
+{
+    return '`' . str_replace('`', '``', $name) . '`';
+}
+
+function bb_backup_mysql_strip_definer(string $sql): string
+{
+    $stripped = preg_replace('/DEFINER\s*=\s*(?:`[^`]*`(?:\s*@\s*`[^`]*`)?|\'[^\']*\'(?:\s*@\s*\'[^\']*\')?|[A-Za-z0-9_.-]+(?:\s*@\s*[A-Za-z0-9_.%:-]+)?)\s*/i', '', $sql, 1);
+    return is_string($stripped) ? $stripped : $sql;
+}
+
+/**
  * Portable PHP-based MySQL/MariaDB dump fallback (no shell dependency).
+ *
+ * Exports base tables and data, views and triggers. Requires a consistent
+ * snapshot transaction; otherwise the backup is aborted instead of producing an
+ * inconsistent file. Every write is checked for the exact byte count, a footer
+ * marker is appended and the finished file is verified before being renamed.
  *
  * @return array{ok:bool,path:?string,error:?string,skipped:bool}
  */
@@ -127,73 +162,117 @@ function bb_backup_database_mysql(PDO $pdo, string $backupDir, string $prefix): 
     }
     $startedTransaction = false;
     try {
+        // A consistent snapshot is mandatory: never silently export a
+        // potentially inconsistent database.
+        if ($pdo->inTransaction()) {
+            throw new RuntimeException('connection already has an open transaction; cannot start a consistent snapshot');
+        }
+        try {
+            $pdo->exec('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            $pdo->exec('START TRANSACTION WITH CONSISTENT SNAPSHOT');
+            $startedTransaction = true;
+        } catch (Throwable $e) {
+            throw new RuntimeException('cannot start consistent snapshot: ' . $e->getMessage(), 0, $e);
+        }
+
         $tablesStmt = $pdo->query('SHOW FULL TABLES');
         $tables = [];
+        $views = [];
         foreach ($tablesStmt->fetchAll(PDO::FETCH_NUM) as $row) {
             $name = (string)($row[0] ?? '');
             $type = strtoupper((string)($row[1] ?? ''));
-            if ($name !== '' && $type === 'BASE TABLE') {
+            if ($name === '') {
+                continue;
+            }
+            if ($type === 'BASE TABLE') {
                 $tables[] = $name;
+            } elseif ($type === 'VIEW') {
+                $views[] = $name;
             }
         }
-        // Use a consistent snapshot when running on InnoDB.
-        try {
-            if (!$pdo->inTransaction()) {
-                $pdo->exec('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-                $pdo->exec('START TRANSACTION WITH CONSISTENT SNAPSHOT');
-                $startedTransaction = true;
-            }
-        } catch (Throwable $e) {
-            $startedTransaction = false;
-        }
-        if (@fwrite($fp, "-- bulletinbored database backup\nSET FOREIGN_KEY_CHECKS=0;\n") === false) {
-            throw new RuntimeException('write failed');
-        }
+
+        bb_backup_write($fp, "-- bulletinbored database backup\nSET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\n");
+
         foreach ($tables as $table) {
-            $quotedTable = '`' . str_replace('`', '``', $table) . '`';
+            $quotedTable = bb_backup_mysql_ident($table);
             $createStmt = $pdo->query('SHOW CREATE TABLE ' . $quotedTable);
             $createRow = $createStmt->fetch(PDO::FETCH_NUM);
             $createSql = (string)($createRow[1] ?? '');
             if ($createSql === '') {
                 throw new RuntimeException('SHOW CREATE TABLE failed for ' . $table);
             }
-            $chunk = "DROP TABLE IF EXISTS {$quotedTable};\n{$createSql};\n";
-            if (@fwrite($fp, $chunk) === false) {
-                throw new RuntimeException('write failed');
-            }
+            bb_backup_write($fp, "DROP TABLE IF EXISTS {$quotedTable};\n{$createSql};\n");
             $select = $pdo->query('SELECT * FROM ' . $quotedTable);
             while (($row = $select->fetch(PDO::FETCH_ASSOC)) !== false) {
                 $values = [];
                 foreach ($row as $value) {
-                    if ($value === null) {
-                        $values[] = 'NULL';
-                    } elseif (is_int($value) || is_float($value)) {
-                        $values[] = (string)$value;
-                    } else {
-                        $values[] = $pdo->quote((string)$value);
-                    }
+                    $values[] = $value === null ? 'NULL' : $pdo->quote((string)$value);
                 }
-                $line = 'INSERT INTO ' . $quotedTable . ' VALUES (' . implode(',', $values) . ");\n";
-                if (@fwrite($fp, $line) === false) {
-                    throw new RuntimeException('write failed');
-                }
+                bb_backup_write($fp, 'INSERT INTO ' . $quotedTable . ' VALUES (' . implode(',', $values) . ");\n");
             }
         }
-        if (@fwrite($fp, "SET FOREIGN_KEY_CHECKS=1;\n") === false) {
-            throw new RuntimeException('write failed');
+
+        foreach ($views as $view) {
+            $quotedView = bb_backup_mysql_ident($view);
+            $viewStmt = $pdo->query('SHOW CREATE VIEW ' . $quotedView);
+            $viewRow = $viewStmt->fetch(PDO::FETCH_NUM);
+            $viewSql = (string)($viewRow[1] ?? '');
+            if ($viewSql === '') {
+                throw new RuntimeException('SHOW CREATE VIEW failed for ' . $view);
+            }
+            $viewSql = bb_backup_mysql_strip_definer($viewSql);
+            $viewSql = preg_replace('/^CREATE\s+/i', 'CREATE OR REPLACE ', $viewSql, 1) ?? $viewSql;
+            bb_backup_write($fp, "DROP VIEW IF EXISTS {$quotedView};\n{$viewSql};\n");
         }
+
+        $triggerStmt = $pdo->query('SHOW TRIGGERS');
+        $triggers = $triggerStmt !== false ? $triggerStmt->fetchAll(PDO::FETCH_ASSOC) : [];
+        foreach ($triggers as $trigger) {
+            $name = (string)($trigger['Trigger'] ?? '');
+            if ($name === '') {
+                continue;
+            }
+            $quotedTrigger = bb_backup_mysql_ident($name);
+            $createTrigger = $pdo->query('SHOW CREATE TRIGGER ' . $quotedTrigger);
+            $triggerRow = $createTrigger !== false ? $createTrigger->fetch(PDO::FETCH_ASSOC) : false;
+            $triggerSql = '';
+            if (is_array($triggerRow)) {
+                foreach ($triggerRow as $value) {
+                    if (is_string($value) && preg_match('/^\s*CREATE\b/i', $value)) {
+                        $triggerSql = trim($value);
+                        break;
+                    }
+                }
+            }
+            if ($triggerSql === '') {
+                throw new RuntimeException('SHOW CREATE TRIGGER failed for ' . $name);
+            }
+            $triggerSql = bb_backup_mysql_strip_definer($triggerSql);
+            bb_backup_write($fp, "DELIMITER $$\nDROP TRIGGER IF EXISTS {$quotedTrigger}$$\n{$triggerSql}$$\nDELIMITER ;\n");
+        }
+
+        $footer = "-- bulletinbored backup complete\n";
+        bb_backup_write($fp, "SET FOREIGN_KEY_CHECKS=1;\n{$footer}");
         fclose($fp);
         $fp = null;
-        if ($startedTransaction) {
-            try { $pdo->commit(); } catch (Throwable $e) {}
+
+        try {
+            $pdo->exec('COMMIT');
+        } catch (Throwable $e) {
+            throw new RuntimeException('cannot commit backup snapshot: ' . $e->getMessage(), 0, $e);
         }
-        if (!is_file($tmp) || (int)@filesize($tmp) <= 0) {
-            @unlink($tmp);
-            return ['ok' => false, 'path' => null, 'error' => 'MySQL backup file is empty', 'skipped' => false];
+        $startedTransaction = false;
+
+        $size = is_file($tmp) ? (int)@filesize($tmp) : 0;
+        if ($size <= 0) {
+            throw new RuntimeException('MySQL backup file is empty');
+        }
+        $tail = (string)@file_get_contents($tmp, false, null, max(0, $size - 256));
+        if (!str_contains($tail, '-- bulletinbored backup complete')) {
+            throw new RuntimeException('MySQL backup is incomplete (footer missing)');
         }
         if (!@rename($tmp, $dest)) {
-            @unlink($tmp);
-            return ['ok' => false, 'path' => null, 'error' => 'Cannot finalize MySQL backup file', 'skipped' => false];
+            throw new RuntimeException('Cannot finalize MySQL backup file');
         }
         return ['ok' => true, 'path' => $dest, 'error' => null, 'skipped' => false];
     } catch (Throwable $e) {
@@ -201,8 +280,8 @@ function bb_backup_database_mysql(PDO $pdo, string $backupDir, string $prefix): 
             fclose($fp);
         }
         @unlink($tmp);
-        if ($startedTransaction && $pdo->inTransaction()) {
-            try { $pdo->rollBack(); } catch (Throwable $e2) {}
+        if ($startedTransaction) {
+            try { $pdo->exec('ROLLBACK'); } catch (Throwable $e2) {}
         }
         return ['ok' => false, 'path' => null, 'error' => 'MySQL PHP dump failed: ' . $e->getMessage(), 'skipped' => false];
     }

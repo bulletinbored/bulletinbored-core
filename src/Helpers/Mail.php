@@ -391,10 +391,18 @@ function process_email_queue(int $limit = 5, ?callable $sender = null): int
     if (email_queue_hardened($pdo)) {
         $nowSql = date('Y-m-d H:i:s', $now);
         try {
-            // Recover rows whose worker crashed while claiming them.
+            // Recover rows whose worker crashed while claiming them. Rows that
+            // already reached the max attempt budget must become failed (with
+            // their sensitive body cleared), not pending where they would be
+            // invisible to both the selector and the cleanup sweep forever.
             $stale = date('Y-m-d H:i:s', $now - 900);
-            $pdo->prepare("UPDATE email_queue SET status = 'pending', claimed_at = NULL WHERE status = 'processing' AND (claimed_at IS NULL OR claimed_at < ?)")
+            $pdo->prepare("UPDATE email_queue SET status = 'failed', body = '', last_error = ?, claimed_at = NULL, available_at = NULL WHERE status = 'processing' AND attempts >= 5 AND (claimed_at IS NULL OR claimed_at < ?)")
+                ->execute(['worker interrupted after max attempts', $stale]);
+            $pdo->prepare("UPDATE email_queue SET status = 'pending', claimed_at = NULL WHERE status = 'processing' AND attempts < 5 AND (claimed_at IS NULL OR claimed_at < ?)")
                 ->execute([$stale]);
+            // Also normalise any legacy pending rows that already exhausted attempts.
+            $pdo->prepare("UPDATE email_queue SET status = 'failed', body = '', last_error = ?, claimed_at = NULL, available_at = NULL WHERE status = 'pending' AND attempts >= 5")
+                ->execute(['max attempts reached']);
             $stmt = $pdo->prepare("SELECT id, attempts FROM email_queue WHERE status = 'pending' AND attempts < 5 AND (available_at IS NULL OR available_at <= ?) ORDER BY id ASC LIMIT {$limit}");
             $stmt->execute([$nowSql]);
             $candidates = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -404,8 +412,8 @@ function process_email_queue(int $limit = 5, ?callable $sender = null): int
         foreach ($candidates as $candidate) {
             $id = (int)$candidate['id'];
             try {
-                $claim = $pdo->prepare("UPDATE email_queue SET status = 'processing', claimed_at = ?, attempts = attempts + 1 WHERE id = ? AND status = 'pending' AND attempts < 5");
-                $claim->execute([$nowSql, $id]);
+                $claim = $pdo->prepare("UPDATE email_queue SET status = 'processing', claimed_at = ?, attempts = attempts + 1 WHERE id = ? AND status = 'pending' AND attempts < 5 AND (available_at IS NULL OR available_at <= ?)");
+                $claim->execute([$nowSql, $id, $nowSql]);
                 if ($claim->rowCount() !== 1) {
                     continue;
                 }

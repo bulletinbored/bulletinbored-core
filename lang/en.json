@@ -577,5 +577,7 @@
     "totp_recovery_codes_hint": "Each code can be used once to sign in if you lose access to your authenticator app.",
     "totp_replayed": "This two-factor code has already been used. Wait for the next code.",
     "totp_configuration_error": "Two-factor authentication is enabled but misconfigured. Use a recovery code or contact an administrator.",
-    "app_url_missing_warning": "No canonical Application URL is configured: password-reset and verification emails cannot be sent. Configure it in"
+    "app_url_missing_warning": "No canonical Application URL is configured: password-reset and verification emails cannot be sent. Configure it in",
+    "regenerate_recovery_codes": "Regenerate recovery codes",
+    "totp_recovery_codes_regenerated": "Recovery codes regenerated. Save the new codes now."
 }

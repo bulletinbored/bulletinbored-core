@@ -464,7 +464,15 @@ function bb_verify_second_factor(PDO $pdo, array $user, string $code): array
     $candidateHash = hash('sha256', $normalized);
     $matchedIndex = null;
     foreach ($hashes as $index => $hash) {
-        if (is_string($hash) && hash_equals($hash, $candidateHash)) {
+        if (!is_string($hash) || $hash === '') {
+            continue;
+        }
+        if (str_starts_with($hash, '$')) {
+            if (password_verify($normalized, $hash)) {
+                $matchedIndex = $index;
+                break;
+            }
+        } elseif (hash_equals($hash, $candidateHash)) {
             $matchedIndex = $index;
             break;
         }

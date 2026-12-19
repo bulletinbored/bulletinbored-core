@@ -89,7 +89,7 @@ final class Totp
     }
 
     /**
-     * Generate one-time recovery codes (8 characters, 4-4 formatted).
+     * Generate one-time recovery codes (12 characters, 4-4-4 formatted).
      *
      * @return string[]
      */
@@ -99,10 +99,10 @@ final class Totp
         $codes = [];
         while (count($codes) < $count) {
             $raw = '';
-            for ($i = 0; $i < 8; $i++) {
+            for ($i = 0; $i < 12; $i++) {
                 $raw .= $alphabet[random_int(0, strlen($alphabet) - 1)];
             }
-            $code = substr($raw, 0, 4) . '-' . substr($raw, 4, 4);
+            $code = substr($raw, 0, 4) . '-' . substr($raw, 4, 4) . '-' . substr($raw, 8, 4);
             $codes[$code] = true;
         }
         return array_keys($codes);
@@ -114,6 +114,10 @@ final class Totp
     }
 
     /**
+     * Hash recovery codes for at-rest storage. New hashes use password_hash()
+     * (slow, resistant to offline guessing); legacy SHA-256 hex hashes are
+     * still accepted by bb_verify_second_factor().
+     *
      * @param string[] $codes
      * @return string[]
      */
@@ -123,7 +127,8 @@ final class Totp
         foreach ($codes as $code) {
             $normalized = self::normalizeRecoveryCode((string)$code);
             if ($normalized !== '') {
-                $out[] = hash('sha256', $normalized);
+                $hashed = password_hash($normalized, PASSWORD_DEFAULT);
+                $out[] = is_string($hashed) && $hashed !== '' ? $hashed : hash('sha256', $normalized);
             }
         }
         return $out;

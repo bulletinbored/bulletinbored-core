@@ -285,7 +285,7 @@ function fetch_threads(array $opts = []) {
         $result = $runQuery($fulltext, false);
         // Full-text indexes tokenise words; retry with LIKE when they produce
         // no matches so substring-style searches keep working across drivers.
-        if (empty($result['threads'])) {
+        if ((int)($result['total'] ?? 0) === 0) {
             $likeResult = $runQuery(null, true);
             if (!empty($likeResult['total'])) {
                 return $likeResult;

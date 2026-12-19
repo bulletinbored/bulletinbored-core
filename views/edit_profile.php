@@ -106,6 +106,21 @@
                         </div>
                         <button type="submit" class="btn btn-outline-danger"><?= t('disable_two_factor') ?></button>
                     </form>
+                    <hr>
+                    <form method="POST" action="<?= url('update_profile') ?>">
+                        <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
+                        <input type="hidden" name="totp_action" value="regenerate_recovery">
+                        <p class="small text-muted"><?= t('totp_recovery_codes_hint') ?></p>
+                        <div class="mb-3">
+                            <label class="form-label"><?= t('current_password') ?></label>
+                            <input type="password" name="totp_password" class="form-control" autocomplete="current-password" required>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label"><?= t('totp_code') ?></label>
+                            <input type="text" name="totp_code" class="form-control" autocomplete="one-time-code" required placeholder="<?= t('totp_or_recovery_code') ?>">
+                        </div>
+                        <button type="submit" class="btn btn-outline-secondary"><?= t('regenerate_recovery_codes') ?></button>
+                    </form>
                 <?php else: ?>
                     <p><?= t('two_factor_setup_desc') ?></p>
                     <?php if (!empty($totpSetupSecret)): ?>

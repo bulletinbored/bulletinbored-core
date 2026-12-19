@@ -472,6 +472,21 @@ function handle_edit_profile(string $method): \Bulletin\Response|bool
                 unset($_SESSION['totp_setup_secret']);
                 $_SESSION['totp_recovery_codes_flash'] = $recoveryCodes;
                 $_SESSION['profile_success'] = t('totp_enabled');
+            } elseif ($totpAction === 'regenerate_recovery') {
+                $me['id'] = (int)($me['id'] ?? $_SESSION['user_id']);
+                $secondFactor = bb_verify_second_factor($pdo, $me, $code);
+                if (empty($secondFactor['ok'])) {
+                    $err = (string)($secondFactor['error'] ?? 'totp_invalid');
+                    $_SESSION['profile_error'] = t($err);
+                    return redirect(url('edit_profile'));
+                }
+                $recoveryCodes = Totp::generateRecoveryCodes(8);
+                $recoveryHashes = Totp::hashRecoveryCodes($recoveryCodes);
+                $pdo->prepare("UPDATE users SET totp_recovery_codes = ? WHERE id = ?")
+                    ->execute([json_encode($recoveryHashes), $_SESSION['user_id']]);
+                bb_bump_sessions_keep_current($pdo, (int)$_SESSION['user_id']);
+                $_SESSION['totp_recovery_codes_flash'] = $recoveryCodes;
+                $_SESSION['profile_success'] = t('totp_recovery_codes_regenerated');
             } elseif ($totpAction === 'disable') {
                 $me['id'] = (int)($me['id'] ?? $_SESSION['user_id']);
                 $secondFactor = bb_verify_second_factor($pdo, $me, $code);

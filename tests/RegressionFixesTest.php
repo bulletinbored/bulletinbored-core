@@ -671,6 +671,23 @@ function test_regression_email_queue_lifecycle_and_deduplication(): Test
     process_email_queue(5, fn($to, $sub, $body) => true);
     $t->assertEquals('Stale processing row recovered and delivered', 0, (int)$pdo->query("SELECT COUNT(*) FROM email_queue WHERE id = {$staleId}")->fetchColumn());
 
+    // A stale worker that already used the fifth attempt must become failed
+    // with its body cleared instead of remaining pending forever.
+    $pdo->prepare("INSERT INTO email_queue (to_email, subject, body, status, attempts, claimed_at, created_at) VALUES (?, ?, ?, 'processing', 5, ?, ?)")
+        ->execute(['stuck@example.test', 'Stuck', 'token=stuck', date('Y-m-d H:i:s', time() - 3600), date('Y-m-d H:i:s')]);
+    $stuckId = (int)$pdo->lastInsertId();
+    process_email_queue(5, fn($to, $sub, $body) => true);
+    $stuckRow = $pdo->query("SELECT status, body FROM email_queue WHERE id = {$stuckId}")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('Stale max-attempt row marked failed', 'failed', $stuckRow['status'] ?? null);
+    $t->assertEquals('Stale max-attempt body cleared', '', $stuckRow['body'] ?? null);
+    $pdo->prepare("INSERT INTO email_queue (to_email, subject, body, status, attempts, created_at) VALUES (?, ?, ?, 'pending', 5, ?)")
+        ->execute(['legacy-stuck@example.test', 'Pending5', 'token=legacy', date('Y-m-d H:i:s')]);
+    $legacyStuckId = (int)$pdo->lastInsertId();
+    process_email_queue(5, fn($to, $sub, $body) => true);
+    $legacyRow = $pdo->query("SELECT status, body FROM email_queue WHERE id = {$legacyStuckId}")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('Exhausted pending row normalized to failed', 'failed', $legacyRow['status'] ?? null);
+    $t->assertEquals('Exhausted pending body cleared', '', $legacyRow['body'] ?? null);
+
     App::reset();
     return $t;
 }
@@ -768,6 +785,17 @@ function test_regression_sqlite_sequence_preserved_on_rebuild(): Test
     $newId = (int)$pdo->lastInsertId();
     $t->assertTrue('AUTOINCREMENT counter was preserved (not lowered to 81)', $newId > 100);
 
+    // 1.3.0 -> 1.3.1 upgrade path: lowered sequence is raised to MAX(id).
+    require_once __DIR__ . '/../migrations/20261221_sqlite_sequence_floor.php';
+    $legacy = new PDO('sqlite::memory:');
+    $legacy->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $legacy->exec("CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT)");
+    $legacy->exec("INSERT INTO threads (id, title) VALUES (50, 'fifty')");
+    $legacy->exec("UPDATE sqlite_sequence SET seq = 10 WHERE name = 'threads'");
+    (new SqliteSequenceFloor())->up($legacy);
+    $legacy->exec("INSERT INTO threads (title) VALUES ('next')");
+    $t->assertTrue('Sequence floor raises lowered sqlite_sequence to max(id)', (int)$legacy->lastInsertId() > 50);
+
     return $t;
 }
 
@@ -823,7 +851,23 @@ function test_regression_second_factor_replay_recovery_and_disable(): Test
     $row = $pdo->query("SELECT * FROM users WHERE id = {$user}")->fetch(PDO::FETCH_ASSOC);
     $t->assertEquals('2FA enabled from profile', 1, (int)$row['totp_enabled']);
     $t->assertEquals('Enable invalidates other sessions', 2, (int)$row['session_version']);
-    $t->assertTrue('Recovery codes generated as hashes', is_array(json_decode((string)$row['totp_recovery_codes'], true)) && count(json_decode((string)$row['totp_recovery_codes'], true)) === 8);
+    $hashesAfterEnable = json_decode((string)$row['totp_recovery_codes'], true);
+    $t->assertTrue('Recovery codes generated as hashes', is_array($hashesAfterEnable) && count($hashesAfterEnable) === 8);
+    $t->assertTrue('New recovery hashes use password_hash, not bare SHA-256', isset($hashesAfterEnable[0]) && str_starts_with((string)$hashesAfterEnable[0], '$'));
+    $flashedCodes = $_SESSION['totp_recovery_codes_flash'] ?? [];
+    $t->assertEquals('Eight 12-character recovery codes shown once', 8, is_array($flashedCodes) ? count($flashedCodes) : 0);
+    $t->assertEquals('Recovery code has 12 normalized characters', 12, isset($flashedCodes[0]) ? strlen(Totp::normalizeRecoveryCode($flashedCodes[0])) : 0);
+    $firstRecovery = (string)($flashedCodes[0] ?? '');
+
+    // Regenerating recovery codes requires password + second factor.
+    regression_post_token();
+    $_POST = array_merge($_POST, ['totp_action' => 'regenerate_recovery', 'totp_password' => 'StrongPass123!', 'totp_code' => $firstRecovery]);
+    handle_edit_profile('POST');
+    $row = $pdo->query("SELECT * FROM users WHERE id = {$user}")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('Regeneration invalidates other sessions', 3, (int)$row['session_version']);
+    $newFlashed = $_SESSION['totp_recovery_codes_flash'] ?? [];
+    $t->assertTrue('Regeneration issues new codes', is_array($newFlashed) && count($newFlashed) === 8 && !in_array($firstRecovery, $newFlashed, true));
+    $t->assertTrue('Old recovery code no longer valid after regeneration', empty(bb_verify_second_factor($pdo, $row, $firstRecovery)['ok']));
 
     // Disabling without a current code is rejected.
     regression_post_token();
@@ -833,14 +877,14 @@ function test_regression_second_factor_replay_recovery_and_disable(): Test
     $t->assertEquals('Disable without TOTP/recovery code rejected', 1, (int)$row['totp_enabled']);
     $t->assertTrue('Disable rejection sets error', !empty($_SESSION['profile_error']));
 
-    // Valid next-step code disables 2FA and bumps sessions again.
-    $nextCode = Totp::code($secret2, time() + 30);
+    // Disabling with a new recovery code works and bumps sessions again.
+    $disableRecovery = (string)($newFlashed[1] ?? $newFlashed[0] ?? '');
     regression_post_token();
-    $_POST = array_merge($_POST, ['totp_action' => 'disable', 'totp_password' => 'StrongPass123!', 'totp_code' => $nextCode]);
+    $_POST = array_merge($_POST, ['totp_action' => 'disable', 'totp_password' => 'StrongPass123!', 'totp_code' => $disableRecovery]);
     handle_edit_profile('POST');
     $row = $pdo->query("SELECT * FROM users WHERE id = {$user}")->fetch(PDO::FETCH_ASSOC);
-    $t->assertEquals('2FA disabled with valid code', 0, (int)$row['totp_enabled']);
-    $t->assertEquals('Disable invalidates other sessions', 3, (int)$row['session_version']);
+    $t->assertEquals('2FA disabled with valid recovery code', 0, (int)$row['totp_enabled']);
+    $t->assertEquals('Disable invalidates other sessions', 4, (int)$row['session_version']);
     $t->assert('TOTP secret cleared on disable', $row['totp_secret'] === null);
 
     App::reset();
@@ -966,6 +1010,121 @@ function test_regression_moderation_permission_independence(): Test
     return $t;
 }
 
+
+function regression_mysql_restore_dump(PDO $pdo, string $sql): void
+{
+    $delimiter = ';';
+    $buffer = '';
+    $flush = function () use (&$buffer, $pdo, $delimiter): void {
+        $statement = trim($buffer);
+        $buffer = '';
+        if ($statement === '') {
+            return;
+        }
+        $pdo->exec($statement);
+    };
+    foreach (preg_split("/\r\n|\n|\r/", $sql) ?: [] as $line) {
+        if (preg_match('/^\s*DELIMITER\s+(\S+)\s*$/i', $line, $m)) {
+            if (trim($buffer) !== '') {
+                $statement = trim($buffer);
+                $buffer = '';
+                if ($statement !== '') {
+                    $pdo->exec($statement);
+                }
+            }
+            $delimiter = $m[1];
+            continue;
+        }
+        if ($buffer === '' && str_starts_with(ltrim($line), '--')) {
+            continue;
+        }
+        if ($delimiter === ';' && trim($line) === '') {
+            continue;
+        }
+        $buffer .= $line . "\n";
+        $trimmed = rtrim($buffer);
+        if ($delimiter !== ';') {
+            if (str_ends_with($trimmed, $delimiter)) {
+                $statement = rtrim(substr($trimmed, 0, -strlen($delimiter)));
+                $buffer = '';
+                if ($statement !== '') {
+                    $pdo->exec($statement);
+                }
+            }
+        } elseif (str_ends_with(rtrim($line), ';')) {
+            $statement = trim($buffer);
+            $buffer = '';
+            if ($statement !== '') {
+                $pdo->exec($statement);
+            }
+        }
+    }
+    if (trim($buffer) !== '') {
+        $pdo->exec(trim($buffer));
+    }
+}
+
+function test_regression_mysql_backup_restore_integration(): Test
+{
+    $t = new Test('Regression - MySQL/MariaDB backup and restore integration');
+    $driver = getenv('DB_DRIVER') ?: ($_ENV['DB_DRIVER'] ?? '');
+    if ($driver !== 'mysql') {
+        $t->assertTrue('Skipped: not a MySQL run', true);
+        return $t;
+    }
+    $host = getenv('DB_HOST') ?: ($_ENV['DB_HOST'] ?? '127.0.0.1');
+    $port = getenv('DB_PORT') ?: ($_ENV['DB_PORT'] ?? '3306');
+    $user = getenv('DB_USER') ?: ($_ENV['DB_USER'] ?? 'root');
+    $pass = getenv('DB_PASS') ?: ($_ENV['DB_PASS'] ?? '');
+    try {
+        $rootPdo = new PDO("mysql:host={$host};port={$port};charset=utf8mb4", $user, $pass, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        ]);
+    } catch (Throwable $e) {
+        $t->assertTrue('MySQL unavailable: test skipped', true);
+        return $t;
+    }
+    $suffix = bin2hex(random_bytes(4));
+    $srcDb = 'bb_backup_src_' . $suffix;
+    $dstDb = 'bb_backup_dst_' . $suffix;
+    $dir = sys_get_temp_dir() . '/bb_mysql_backup_' . uniqid('', true);
+    @mkdir($dir, 0755, true);
+    try {
+        $rootPdo->exec("CREATE DATABASE `{$srcDb}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+        $rootPdo->exec("CREATE DATABASE `{$dstDb}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+        $src = new PDO("mysql:host={$host};port={$port};dbname={$srcDb};charset=utf8mb4", $user, $pass, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        ]);
+        $src->exec("CREATE TABLE items (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100), updated INT NOT NULL DEFAULT 0) ENGINE=InnoDB");
+        $src->exec("INSERT INTO items (name) VALUES ('alpha'), ('beta')");
+        $src->exec("CREATE VIEW items_view AS SELECT id, name FROM items");
+        $src->exec("CREATE TRIGGER items_bi BEFORE INSERT ON items FOR EACH ROW SET NEW.updated = 1");
+
+        $result = bb_backup_database($src, ['db_driver' => 'mysql'], $dir, 'mysql');
+        $t->assertTrue('MySQL backup succeeded', !empty($result['ok']) && !empty($result['path']));
+        if (!empty($result['path']) && is_file($result['path'])) {
+            $dump = (string)file_get_contents($result['path']);
+            $t->assertTrue('Dump contains views', str_contains($dump, 'items_view'));
+            $t->assertTrue('Dump contains triggers', str_contains($dump, 'items_bi'));
+            $t->assertTrue('Dump contains completion footer', str_contains($dump, '-- bulletinbored backup complete'));
+            $dst = new PDO("mysql:host={$host};port={$port};dbname={$dstDb};charset=utf8mb4", $user, $pass, [
+                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            ]);
+            regression_mysql_restore_dump($dst, $dump);
+            $t->assertEquals('Restored rows match', 2, (int)$dst->query('SELECT COUNT(*) FROM items')->fetchColumn());
+            $t->assertEquals('Restored view works', 2, (int)$dst->query('SELECT COUNT(*) FROM items_view')->fetchColumn());
+            $dst->exec("INSERT INTO items (name) VALUES ('gamma')");
+            $updated = (int)$dst->query("SELECT updated FROM items WHERE name = 'gamma'")->fetchColumn();
+            $t->assertEquals('Restored trigger works', 1, $updated);
+        }
+    } finally {
+        try { $rootPdo->exec("DROP DATABASE IF EXISTS `{$srcDb}`"); } catch (Throwable $e) {}
+        try { $rootPdo->exec("DROP DATABASE IF EXISTS `{$dstDb}`"); } catch (Throwable $e) {}
+        regression_cleanup_dir($dir);
+    }
+    return $t;
+}
+
 register_tests(
     'test_regression_split_preserves_source_ids_and_visibility',
     'test_regression_merge_transfers_opening_watchers_and_attachments',
@@ -984,5 +1143,6 @@ register_tests(
     'test_regression_second_factor_replay_recovery_and_disable',
     'test_regression_database_backup_consistent_and_update_aborts',
     'test_regression_config_manager_update_and_fulltext_fallback_and_warning',
-    'test_regression_moderation_permission_independence'
+    'test_regression_moderation_permission_independence',
+    'test_regression_mysql_backup_restore_integration'
 );
