@@ -298,6 +298,15 @@ function render_admin_header($title = 'Admin Panel') {
                 <!-- Begin Page Content -->
                 <div class="container-fluid" id="main-content">
 
+                    <?php if (function_exists('bb_app_url') && bb_app_url() === null): ?>
+                        <div class="alert alert-warning alert-dismissible fade show" role="alert">
+                            <i class="fas fa-triangle-exclamation me-2"></i>
+                            <?= t('app_url_missing_warning') ?>
+                            <a href="<?= url('admin_settings') ?>" class="alert-link"><?= t('admin_settings') ?></a>
+                            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                        </div>
+                    <?php endif; ?>
+
                     <?php
                     }
                     ?>

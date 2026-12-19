@@ -117,11 +117,15 @@ function handle_admin_dashboard(): \Bulletin\Response|bool
             $defaultLang = trim($_POST['default_lang'] ?? $config['default_lang'] ?? 'en');
             $availableLangs = array_filter(array_map('trim', explode(',', $_POST['available_langs'] ?? implode(',', $config['available_langs'] ?? ['en']))));
 
-            $config['site_name'] = $siteName;
-            $config['default_lang'] = $defaultLang;
-            $config['available_langs'] = array_values($availableLangs);
-
-            if (ConfigManager::save($config)) {
+            $availableLangs = array_values($availableLangs);
+            $saved = ConfigManager::update(function (array $fresh) use ($siteName, $defaultLang, $availableLangs): array {
+                $fresh['site_name'] = $siteName;
+                $fresh['default_lang'] = $defaultLang;
+                $fresh['available_langs'] = $availableLangs;
+                return $fresh;
+            });
+            if ($saved) {
+                $config = ConfigManager::read();
                 $adminSuccess = 'Settings saved successfully';
             } else {
                 $adminError = 'Failed to save settings';

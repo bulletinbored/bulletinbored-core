@@ -30,6 +30,15 @@
         <div class="alert alert-danger"><i class="fas fa-exclamation-circle me-2"></i><?= escape($_SESSION['avatar_upload_error']) ?></div>
         <?php unset($_SESSION['avatar_upload_error']); ?>
     <?php endif; ?>
+    <?php if (!empty($totpRecoveryCodesFlash) && is_array($totpRecoveryCodesFlash)): ?>
+        <div class="alert alert-warning">
+            <strong><?= t('totp_recovery_codes_title') ?></strong>
+            <p class="mb-1"><?= t('totp_recovery_codes_hint') ?></p>
+            <ul class="mb-0">
+                <?php foreach ($totpRecoveryCodesFlash as $code): ?><li><code><?= escape($code) ?></code></li><?php endforeach; ?>
+            </ul>
+        </div>
+    <?php endif; ?>
 
     <div class="row g-4">
         <div class="col-lg-7">
@@ -90,6 +99,10 @@
                         <div class="mb-3">
                             <label class="form-label"><?= t('current_password') ?></label>
                             <input type="password" name="totp_password" class="form-control" autocomplete="current-password" required>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label"><?= t('totp_code') ?></label>
+                            <input type="text" name="totp_code" class="form-control" autocomplete="one-time-code" required placeholder="<?= t('totp_or_recovery_code') ?>">
                         </div>
                         <button type="submit" class="btn btn-outline-danger"><?= t('disable_two_factor') ?></button>
                     </form>

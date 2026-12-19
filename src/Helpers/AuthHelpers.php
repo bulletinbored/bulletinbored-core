@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/../../lib/Totp.php';
+
 /**
  * Authentication and authorization helpers.
  */
@@ -409,4 +411,91 @@ function can_access_admin(): bool
     $authz = App::getInstance()->authz;
     $userId = (int)($_SESSION['user_id'] ?? 0);
     return $userId > 0 && $authz !== null && $authz->can($userId, 'admin.access');
+}
+
+
+/**
+ * Verify a second factor for a user (current TOTP code with replay protection,
+ * or a one-time recovery code which is consumed atomically).
+ *
+ * @return array{ok:bool,error?:string,method?:string,step?:int}
+ */
+function bb_verify_second_factor(PDO $pdo, array $user, string $code): array
+{
+    $userId = (int)($user['id'] ?? 0);
+    $secret = (string)($user['totp_secret'] ?? '');
+    if ($userId <= 0 || empty($user['totp_enabled']) || $secret === '') {
+        return ['ok' => false, 'error' => 'totp_configuration_error'];
+    }
+    $code = trim($code);
+    if ($code === '') {
+        return ['ok' => false, 'error' => 'totp_required'];
+    }
+    if (preg_match('/^\d{6}$/', $code)) {
+        $step = Totp::verifyCode($secret, $code);
+        if ($step !== null) {
+            $last = (int)($user['totp_last_used_step'] ?? 0);
+            if ($last >= $step) {
+                return ['ok' => false, 'error' => 'totp_replayed'];
+            }
+            try {
+                $upd = $pdo->prepare("UPDATE users SET totp_last_used_step = ? WHERE id = ? AND (totp_last_used_step IS NULL OR totp_last_used_step < ?)");
+                $upd->execute([$step, $userId, $step]);
+                if ($upd->rowCount() !== 1) {
+                    return ['ok' => false, 'error' => 'totp_replayed'];
+                }
+            } catch (\Throwable $e) {
+                return ['ok' => false, 'error' => 'totp_configuration_error'];
+            }
+            return ['ok' => true, 'method' => 'totp', 'step' => $step];
+        }
+    }
+
+    // One-time recovery code fallback.
+    $storedJson = (string)($user['totp_recovery_codes'] ?? '');
+    $hashes = $storedJson !== '' ? json_decode($storedJson, true) : null;
+    if (!is_array($hashes) || $hashes === []) {
+        return ['ok' => false, 'error' => 'totp_invalid'];
+    }
+    $normalized = Totp::normalizeRecoveryCode($code);
+    if ($normalized === '') {
+        return ['ok' => false, 'error' => 'totp_invalid'];
+    }
+    $candidateHash = hash('sha256', $normalized);
+    $matchedIndex = null;
+    foreach ($hashes as $index => $hash) {
+        if (is_string($hash) && hash_equals($hash, $candidateHash)) {
+            $matchedIndex = $index;
+            break;
+        }
+    }
+    if ($matchedIndex === null) {
+        return ['ok' => false, 'error' => 'totp_invalid'];
+    }
+    $remaining = $hashes;
+    unset($remaining[$matchedIndex]);
+    $newJson = json_encode(array_values($remaining));
+    try {
+        $upd = $pdo->prepare("UPDATE users SET totp_recovery_codes = ? WHERE id = ? AND totp_recovery_codes = ?");
+        $upd->execute([$newJson, $userId, $storedJson]);
+        if ($upd->rowCount() !== 1) {
+            return ['ok' => false, 'error' => 'totp_invalid'];
+        }
+    } catch (\Throwable $e) {
+        return ['ok' => false, 'error' => 'totp_configuration_error'];
+    }
+    return ['ok' => true, 'method' => 'recovery'];
+}
+
+/**
+ * Increment session_version for a user and synchronise the current session
+ * so enabling/disabling security settings signs out other devices.
+ */
+function bb_bump_sessions_keep_current(PDO $pdo, int $userId): void
+{
+    $pdo->prepare("UPDATE users SET session_version = COALESCE(session_version, 0) + 1 WHERE id = ?")->execute([$userId]);
+    $stmt = $pdo->prepare("SELECT session_version FROM users WHERE id = ?");
+    $stmt->execute([$userId]);
+    $_SESSION['session_version'] = (int)$stmt->fetchColumn();
+    $GLOBALS['__bb_auth_cache'] = null;
 }

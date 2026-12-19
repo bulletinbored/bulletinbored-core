@@ -351,11 +351,13 @@ function render_comment_tree($ids, $byId, $childrenMap, $depth, $ctx, $numbers, 
         echo '<div class="comment-node'.($collapsed ? ' comment-collapsed' : '').'" data-depth="'.(int)$depth.'">';
         $moreUrl = null;
         if (!empty($ctx['more_replies'][$id])) {
+            $nextChunk = is_numeric($ctx['more_replies'][$id]) ? (int)$ctx['more_replies'][$id] : 2;
             $moreUrl = url('thread', [
                 'id' => $ctx['thread_id'],
                 'slug' => slugify($ctx['thread_title'] ?? ''),
                 'post_page' => $ctx['post_page'] ?? 1,
                 'show_replies' => $id,
+                'reply_chunk' => $nextChunk,
             ]) . '#post-' . $id;
         }
         render_post($post, $numbers[$id] ?? 0, $ctx['thread_id'], $ctx['thread_url'], [

@@ -16,6 +16,8 @@ require_once __DIR__ . '/../lib/Installer.php';
 require_once __DIR__ . '/../lib/Migrator.php';
 require_once __DIR__ . '/../lib/ConfigManager.php';
 require_once __DIR__ . '/../src/actions/admin/moderation.php';
+require_once __DIR__ . '/../src/actions/users.php';
+require_once __DIR__ . '/../lib/DatabaseBackup.php';
 require_once __DIR__ . '/../src/actions/admin/users.php';
 require_once __DIR__ . '/../lib/DefaultRoles.php';
 require_once __DIR__ . '/../lib/Totp.php';
@@ -507,7 +509,7 @@ function test_regression_nested_replies_are_bounded_with_show_more_link(): Test
         $html = (string)ob_get_clean();
         $t->assert('Page renders root and first children', str_contains($html, 'Root comment') && str_contains($html, 'child-two'));
         $t->assert('Third descendant is not loaded by default', !str_contains($html, 'child-three'));
-        $t->assert('Show more replies link is rendered', str_contains($html, 'show_replies=1'));
+        $t->assert('Show more replies link is rendered with next chunk', str_contains($html, 'show_replies=1') && str_contains($html, 'reply_chunk=2'));
     } catch (Throwable $e) {
         while (ob_get_level() > 0) { @ob_end_clean(); }
         throw $e;
@@ -613,6 +615,357 @@ function test_regression_custom_theme_never_gets_false_update(): Test
     return $t;
 }
 
+
+function test_regression_email_queue_lifecycle_and_deduplication(): Test
+{
+    $t = new Test('Regression - email queue processing, atomic claim, backoff and privacy');
+    $pdo = regression_db();
+    $pdo->exec("DELETE FROM email_queue");
+
+    $t->assertTrue('Queue first message', queue_email('one@example.test', 'Subject 1', 'Body token=secret1'));
+    $t->assertTrue('Queue second message', queue_email('two@example.test', 'Subject 2', 'Body token=secret2'));
+    $t->assertEquals('Two pending rows', 2, (int)$pdo->query("SELECT COUNT(*) FROM email_queue WHERE status = 'pending'")->fetchColumn());
+
+    $delivered = [];
+    $nestedCalls = 0;
+    $sent = process_email_queue(10, function ($to, $subject, $body) use (&$delivered, &$nestedCalls, $pdo) {
+        $delivered[] = $to;
+        // While this message is claimed/processing, another worker runs; it
+        // must not select the same row again.
+        process_email_queue(10, function ($to2, $subject2, $body2) use (&$delivered, &$nestedCalls) {
+            $nestedCalls++;
+            $delivered[] = $to2;
+            return true;
+        });
+        return true;
+    });
+    sort($delivered);
+    $t->assertEquals('Each queued email delivered exactly once', ['one@example.test', 'two@example.test'], $delivered);
+    $t->assertEquals('Successful messages are deleted after delivery', 0, (int)$pdo->query("SELECT COUNT(*) FROM email_queue")->fetchColumn());
+
+    // Failure backoff and privacy cleanup after max attempts.
+    $pdo->prepare("INSERT INTO email_queue (to_email, subject, body, status, attempts, created_at) VALUES (?, ?, ?, 'pending', 0, ?)")
+        ->execute(['fail@example.test', 'Fail', 'token=secret', date('Y-m-d H:i:s')]);
+    $failId = (int)$pdo->lastInsertId();
+    $failingSender = fn($to, $subject, $body) => false;
+    process_email_queue(5, $failingSender);
+    $row = $pdo->query("SELECT * FROM email_queue WHERE id = {$failId}")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('Failed attempt stays pending', 'pending', $row['status'] ?? null);
+    $t->assertEquals('Attempts incremented atomically', 1, (int)($row['attempts'] ?? 0));
+    $t->assertTrue('Future backoff set after failure', !empty($row['available_at']) && strtotime((string)$row['available_at']) > time());
+    $t->assertEquals('Body retained while retrying', 'token=secret', $row['body'] ?? null);
+    // Immediate second call is suppressed by backoff.
+    process_email_queue(5, $failingSender);
+    $t->assertEquals('Backoff suppresses immediate retry', 1, (int)$pdo->query("SELECT attempts FROM email_queue WHERE id = {$failId}")->fetchColumn());
+    // Simulate 4 prior attempts due now: fifth failure purges the body.
+    $pdo->prepare("UPDATE email_queue SET attempts = 4, available_at = ? WHERE id = ?")->execute([date('Y-m-d H:i:s', time() - 5), $failId]);
+    process_email_queue(5, $failingSender);
+    $row = $pdo->query("SELECT * FROM email_queue WHERE id = {$failId}")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('Exhausted message marked failed', 'failed', $row['status'] ?? null);
+    $t->assertEquals('Sensitive body cleared after final failure', '', $row['body'] ?? null);
+
+    // Stale processing rows are recovered.
+    $pdo->prepare("INSERT INTO email_queue (to_email, subject, body, status, attempts, claimed_at, created_at) VALUES (?, ?, ?, 'processing', 1, ?, ?)")
+        ->execute(['stale@example.test', 'Stale', 'body', date('Y-m-d H:i:s', time() - 3600), date('Y-m-d H:i:s')]);
+    $staleId = (int)$pdo->lastInsertId();
+    process_email_queue(5, fn($to, $sub, $body) => true);
+    $t->assertEquals('Stale processing row recovered and delivered', 0, (int)$pdo->query("SELECT COUNT(*) FROM email_queue WHERE id = {$staleId}")->fetchColumn());
+
+    App::reset();
+    return $t;
+}
+
+function test_regression_moderation_restricted_audiences_split_status_and_flags(): Test
+{
+    $t = new Test('Regression - restricted merge/split audiences, hidden split and flags');
+    $pdo = regression_db();
+    regression_admin_session($pdo);
+    $authorA = regression_user($pdo, 'authorA');
+    $authorB = regression_user($pdo, 'authorB');
+    $pdo->exec("INSERT INTO categories (id, name) VALUES (1, 'General')");
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status, visibility) VALUES (1, 1, ?, 'Private A', 'Secret A', 'visible', 'private')")->execute([$authorA]);
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status, visibility) VALUES (2, 1, ?, 'Private B', 'Secret B', 'visible', 'private')")->execute([$authorB]);
+    $pdo->prepare("INSERT INTO posts (id, thread_id, user_id, content, status) VALUES (10, 1, ?, 'reply from B', 'visible')")->execute([$authorB]);
+
+    // Merge private threads of different authors rejected.
+    regression_post_token();
+    $_POST = array_merge($_POST, ['thread_id' => 1, 'target_thread_id' => 2]);
+    $threw = false;
+    try { handle_merge_thread_post(); } catch (\Bulletin\ValidationException $e) { $threw = true; }
+    $t->assertTrue('Merging private threads of different authors rejected', $threw);
+    $t->assert('Both private threads still exist', (int)$pdo->query("SELECT COUNT(*) FROM threads WHERE id IN (1,2)")->fetchColumn() === 2);
+
+    // Followers-only threads of different authors rejected too.
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status, visibility) VALUES (3, 1, ?, 'Followers A', 'FO A', 'visible', 'followers')")->execute([$authorA]);
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status, visibility) VALUES (4, 1, ?, 'Followers B', 'FO B', 'visible', 'followers')")->execute([$authorB]);
+    regression_post_token();
+    $_POST = array_merge($_POST, ['thread_id' => 3, 'target_thread_id' => 4]);
+    $threw = false;
+    try { handle_merge_thread_post(); } catch (\Bulletin\ValidationException $e) { $threw = true; }
+    $t->assertTrue('Merging followers-only threads of different authors rejected', $threw);
+
+    // Split private thread where first selected comment belongs to another author rejected.
+    regression_post_token();
+    $_POST = array_merge($_POST, ['thread_id' => 1, 'post_ids' => '10', 'new_title' => 'Split private']);
+    $threw = false;
+    try { handle_split_thread_post(); } catch (\Bulletin\ValidationException $e) { $threw = true; }
+    $t->assertTrue('Split of restricted thread changing author/audience rejected', $threw);
+
+    // Split with hidden opening comment keeps the new thread hidden.
+    $pdo->prepare("INSERT INTO threads (id, category_id, user_id, title, content, status, visibility) VALUES (5, 1, ?, 'Visible source', 'Body', 'visible', 'public')")->execute([$authorA]);
+    $pdo->prepare("INSERT INTO posts (id, thread_id, user_id, content, status) VALUES (11, 5, ?, 'hidden opening', 'hidden')")->execute([$authorA]);
+    $pdo->prepare("INSERT INTO posts (id, thread_id, user_id, content, status) VALUES (12, 5, ?, 'visible reply', 'visible')")->execute([$authorA]);
+    regression_post_token();
+    $_POST = array_merge($_POST, ['thread_id' => 5, 'post_ids' => '11,12', 'new_title' => 'Split hidden']);
+    handle_split_thread_post();
+    $split = $pdo->query("SELECT * FROM threads WHERE title = 'Split hidden'")->fetch(PDO::FETCH_ASSOC);
+    $t->assert('Split thread created', $split !== false);
+    $t->assertEquals('Hidden opening comment produces hidden thread', 'hidden', $split['status'] ?? null);
+
+    // Sticky+locked flags preserved by copy.
+    $pdo->exec("UPDATE threads SET status = 'locked', is_sticky = 1, is_locked = 1 WHERE id = 5");
+    regression_post_token();
+    $_POST = array_merge($_POST, ['id' => 5, 'do' => 'copy', 'category_id' => 1]);
+    handle_frontend_moderate_post();
+    $copy = $pdo->query("SELECT * FROM threads WHERE title = 'Visible source' AND id != 5 ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assert('Copied thread exists', $copy !== false);
+    $t->assertEquals('Copy preserves sticky flag', 1, (int)($copy['is_sticky'] ?? 0));
+    $t->assertEquals('Copy preserves locked flag', 1, (int)($copy['is_locked'] ?? 0));
+
+    // Sticky+locked flags preserved by split.
+    $pdo->prepare("INSERT INTO posts (id, thread_id, user_id, content, status) VALUES (13, 5, ?, 'visible split post', 'visible')")->execute([$authorA]);
+    regression_post_token();
+    $_POST = array_merge($_POST, ['thread_id' => 5, 'post_ids' => '13', 'new_title' => 'Split flags']);
+    handle_split_thread_post();
+    $splitFlags = $pdo->query("SELECT * FROM threads WHERE title = 'Split flags'")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('Split preserves sticky flag', 1, (int)($splitFlags['is_sticky'] ?? 0));
+    $t->assertEquals('Split preserves locked flag', 1, (int)($splitFlags['is_locked'] ?? 0));
+
+    App::reset();
+    return $t;
+}
+
+function test_regression_sqlite_sequence_preserved_on_rebuild(): Test
+{
+    $t = new Test('Regression - SQLite FK rebuild preserves AUTOINCREMENT counters');
+    require_once __DIR__ . '/../migrations/20261219_enforce_sqlite_foreign_keys.php';
+    $pdo = new PDO('sqlite::memory:');
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->exec("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT)");
+    $pdo->exec("CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)");
+    $pdo->exec("CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, category_id INTEGER, user_id INTEGER, title TEXT)");
+    $pdo->exec("CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id INTEGER, user_id INTEGER, content TEXT)");
+    $pdo->exec("CREATE TABLE uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id INTEGER, post_id INTEGER, user_id INTEGER, filename TEXT)");
+    $pdo->exec("INSERT INTO users (id, username) VALUES (1, 'u')");
+    $pdo->exec("INSERT INTO categories (id, name) VALUES (1, 'General')");
+    $pdo->exec("INSERT INTO threads (id, category_id, user_id, title) VALUES (100, 1, 1, 'high id')");
+    $pdo->exec("DELETE FROM threads WHERE id = 100");
+    $pdo->exec("INSERT INTO threads (id, category_id, user_id, title) VALUES (80, 1, 1, 'lower id')");
+
+    (new EnforceSqliteForeignKeys())->up($pdo);
+
+    $pdo->exec("INSERT INTO threads (category_id, user_id, title) VALUES (1, 1, 'new after rebuild')");
+    $newId = (int)$pdo->lastInsertId();
+    $t->assertTrue('AUTOINCREMENT counter was preserved (not lowered to 81)', $newId > 100);
+
+    return $t;
+}
+
+function test_regression_second_factor_replay_recovery_and_disable(): Test
+{
+    $t = new Test('Regression - 2FA replay protection, recovery codes and disable flow');
+    $pdo = regression_db();
+    $user = regression_user($pdo, 'totp_user');
+    $secret = Totp::generateSecret();
+    $now = time();
+    $step = intdiv($now, 30);
+    $code = Totp::code($secret, $now);
+
+    $pdo->prepare("UPDATE users SET totp_secret = ?, totp_enabled = 1, totp_last_used_step = NULL WHERE id = ?")->execute([$secret, $user]);
+    $row = $pdo->query("SELECT * FROM users WHERE id = {$user}")->fetch(PDO::FETCH_ASSOC);
+    $first = bb_verify_second_factor($pdo, $row, $code);
+    $t->assertTrue('Fresh TOTP code accepted', !empty($first['ok']) && ($first['method'] ?? '') === 'totp');
+    $second = bb_verify_second_factor($pdo, $row, $code);
+    $t->assertFalse('Same TOTP code replay rejected', !empty($second['ok']));
+    $t->assertEquals('Replay error reported', 'totp_replayed', $second['error'] ?? null);
+
+    // Recovery codes are one-time and atomically consumed.
+    $codes = Totp::generateRecoveryCodes(3);
+    $hashes = Totp::hashRecoveryCodes($codes);
+    $pdo->prepare("UPDATE users SET totp_recovery_codes = ? WHERE id = ?")->execute([json_encode($hashes), $user]);
+    $row = $pdo->query("SELECT * FROM users WHERE id = {$user}")->fetch(PDO::FETCH_ASSOC);
+    $rec = bb_verify_second_factor($pdo, $row, $codes[1]);
+    $t->assertTrue('Recovery code accepted', !empty($rec['ok']) && ($rec['method'] ?? '') === 'recovery');
+    $row2 = $pdo->query("SELECT * FROM users WHERE id = {$user}")->fetch(PDO::FETCH_ASSOC);
+    $recReplay = bb_verify_second_factor($pdo, $row2, $codes[1]);
+    $t->assertFalse('Consumed recovery code rejected', !empty($recReplay['ok']));
+    $remaining = json_decode((string)$row2['totp_recovery_codes'], true);
+    $t->assertEquals('Only used recovery hash removed', 2, is_array($remaining) ? count($remaining) : -1);
+
+    // Misconfigured 2FA fails closed.
+    $pdo->prepare("UPDATE users SET totp_secret = NULL, totp_enabled = 1 WHERE id = ?")->execute([$user]);
+    $row = $pdo->query("SELECT * FROM users WHERE id = {$user}")->fetch(PDO::FETCH_ASSOC);
+    $bad = bb_verify_second_factor($pdo, $row, '123456');
+    $t->assertEquals('Enabled 2FA without secret fails closed', 'totp_configuration_error', $bad['error'] ?? null);
+
+    // Profile enable/disable flow: disable requires a valid code and bumps sessions.
+    $secret2 = Totp::generateSecret();
+    $hash = password_hash('StrongPass123!', PASSWORD_DEFAULT);
+    $pdo->prepare("UPDATE users SET password = ?, totp_secret = NULL, totp_enabled = 0, totp_recovery_codes = NULL, totp_last_used_step = NULL, session_version = 1 WHERE id = ?")->execute([$hash, $user]);
+    $_SESSION = ['user_id' => $user, 'user_role' => 'user', 'session_version' => 1, 'totp_setup_secret' => $secret2];
+    regression_post_token();
+    $_POST = array_merge($_POST, [
+        'totp_action' => 'enable',
+        'totp_password' => 'StrongPass123!',
+        'totp_code' => Totp::code($secret2, time()),
+    ]);
+    handle_edit_profile('POST');
+    $row = $pdo->query("SELECT * FROM users WHERE id = {$user}")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('2FA enabled from profile', 1, (int)$row['totp_enabled']);
+    $t->assertEquals('Enable invalidates other sessions', 2, (int)$row['session_version']);
+    $t->assertTrue('Recovery codes generated as hashes', is_array(json_decode((string)$row['totp_recovery_codes'], true)) && count(json_decode((string)$row['totp_recovery_codes'], true)) === 8);
+
+    // Disabling without a current code is rejected.
+    regression_post_token();
+    $_POST = array_merge($_POST, ['totp_action' => 'disable', 'totp_password' => 'StrongPass123!']);
+    handle_edit_profile('POST');
+    $row = $pdo->query("SELECT * FROM users WHERE id = {$user}")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('Disable without TOTP/recovery code rejected', 1, (int)$row['totp_enabled']);
+    $t->assertTrue('Disable rejection sets error', !empty($_SESSION['profile_error']));
+
+    // Valid next-step code disables 2FA and bumps sessions again.
+    $nextCode = Totp::code($secret2, time() + 30);
+    regression_post_token();
+    $_POST = array_merge($_POST, ['totp_action' => 'disable', 'totp_password' => 'StrongPass123!', 'totp_code' => $nextCode]);
+    handle_edit_profile('POST');
+    $row = $pdo->query("SELECT * FROM users WHERE id = {$user}")->fetch(PDO::FETCH_ASSOC);
+    $t->assertEquals('2FA disabled with valid code', 0, (int)$row['totp_enabled']);
+    $t->assertEquals('Disable invalidates other sessions', 3, (int)$row['session_version']);
+    $t->assert('TOTP secret cleared on disable', $row['totp_secret'] === null);
+
+    App::reset();
+    return $t;
+}
+
+function test_regression_database_backup_consistent_and_update_aborts(): Test
+{
+    $t = new Test('Regression - consistent SQLite backup and update abort on backup failure');
+    $dir = sys_get_temp_dir() . '/bb_reg_backup_' . uniqid('', true);
+    @mkdir($dir, 0755, true);
+    $dbPath = $dir . '/database.sqlite';
+    $pdo = new PDO('sqlite:' . $dbPath);
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->exec('PRAGMA journal_mode = WAL');
+    $pdo->exec('CREATE TABLE sample (id INTEGER PRIMARY KEY, name TEXT)');
+    $pdo->exec("INSERT INTO sample (name) VALUES ('wal-row')");
+    $result = bb_backup_database($pdo, ['db_driver' => 'sqlite', 'db_path' => $dbPath], $dir . '/backups', 'test');
+    $t->assertTrue('SQLite backup succeeded with VACUUM INTO', !empty($result['ok']) && !empty($result['path']));
+    if (!empty($result['path']) && is_file($result['path'])) {
+        $backupPdo = new PDO('sqlite:' . $result['path']);
+        $t->assertEquals('Backup includes WAL data', 'wal-row', $backupPdo->query('SELECT name FROM sample')->fetchColumn());
+    }
+    // MySQL exporter failure path is reported explicitly.
+    $badMysql = bb_backup_database_mysql(new PDO('sqlite::memory:'), $dir . '/mysql_fail', 'test');
+    $t->assertFalse('MySQL PHP dump reports failure on a non-MySQL connection', !empty($badMysql['ok']));
+    $pdo = null;
+
+    // Update aborts when the database backup cannot be created.
+    $root = $dir . '/update_root';
+    @mkdir($root . '/data', 0755, true);
+    file_put_contents($root . '/VERSION', '0.9.0');
+    file_put_contents($root . '/index.php', "<?php // old\n");
+    file_put_contents($root . '/data/bad.sqlite', 'not a sqlite database');
+    file_put_contents($root . '/config.json', json_encode(['version' => '0.9.0', 'db_driver' => 'sqlite', 'db_path' => $root . '/data/bad.sqlite']));
+    $zipPath = $dir . '/core.zip';
+    $zip = new ZipArchive();
+    $zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+    $zip->addFromString('index.php', "<?php // new\n");
+    $zip->addFromString('VERSION', '1.0.0');
+    $zip->close();
+    $manager = new UpdateManager($root . '/data/update_manifest.json', null, null, null, $root, new RegressionThemeFetcher());
+    $t->assertFalse('Update aborts when database backup fails', $manager->applyUpdate('core', '', $zipPath));
+    $t->assertEquals('Old core file untouched after backup failure', "<?php // old\n", file_get_contents($root . '/index.php'));
+    $t->assertEquals('Version untouched after backup failure', '0.9.0', trim((string)file_get_contents($root . '/VERSION')));
+    $t->assertFalse('Maintenance flag cleaned after abort', is_file($root . '/data/.maintenance'));
+
+    regression_cleanup_dir($dir);
+    return $t;
+}
+
+function test_regression_config_manager_update_and_fulltext_fallback_and_warning(): Test
+{
+    $t = new Test('Regression - ConfigManager update merge, full-text fallback, canonical URL warning');
+    $repoConfig = dirname(__DIR__) . '/config.json';
+    $backup = is_file($repoConfig) ? file_get_contents($repoConfig) : null;
+    $backupMode = is_file($repoConfig) ? (fileperms($repoConfig) & 0777) : null;
+    try {
+        ConfigManager::save(['site_name' => 'A', 'keep_me' => 'original']);
+        $ok1 = ConfigManager::update(function (array $fresh) {
+            $fresh['site_name'] = 'B';
+            return $fresh;
+        });
+        $ok2 = ConfigManager::update(function (array $fresh) {
+            $fresh['telemetry'] = 1;
+            return $fresh;
+        });
+        $merged = ConfigManager::read();
+        $t->assertTrue('Both partial config updates succeeded', $ok1 && $ok2);
+        $t->assertEquals('Concurrent-style updates preserve unrelated keys', 'original', $merged['keep_me'] ?? null);
+        $t->assertEquals('Both updates applied', ['B', 1], [$merged['site_name'] ?? null, $merged['telemetry'] ?? null]);
+    } finally {
+        if ($backup === null) {
+            @unlink($repoConfig);
+        } else {
+            file_put_contents($repoConfig, $backup);
+            @chmod($repoConfig, (int)$backupMode);
+        }
+    }
+
+    // Full-text index exists, but substring search still falls back to LIKE.
+    $pdo = regression_db();
+    $author = regression_user($pdo, 'searcher');
+    $pdo->exec("INSERT INTO categories (id, name) VALUES (1, 'General')");
+    $pdo->prepare("INSERT INTO threads (category_id, user_id, title, content, status, visibility) VALUES (1, ?, 'HelloWorld', 'AlphaBeta content', 'visible', 'public')")->execute([$author]);
+    $result = fetch_threads(['search' => 'loWor', 'per_page' => 10]);
+    $t->assertEquals('Substring search falls back to LIKE when FTS misses', 1, count($result['threads'] ?? []));
+    $short = fetch_threads(['search' => 'Al', 'per_page' => 10]);
+    $t->assertEquals('Short term uses LIKE fallback', 1, count($short['threads'] ?? []));
+
+    // Missing canonical URL is detectable and warning translation exists.
+    $app = App::getInstance();
+    $oldConfig = $app->config;
+    $app->config = ['site_name' => 'No URL'];
+    $t->assertFalse('Canonical URL reported missing', bb_app_url() !== null);
+    $app->config = $oldConfig;
+    $t->assertTrue('Missing app_url warning translation exists', isset(json_decode((string)file_get_contents(__DIR__ . '/../lang/en.json'), true)['app_url_missing_warning']));
+
+    App::reset();
+    return $t;
+}
+
+function test_regression_moderation_permission_independence(): Test
+{
+    $t = new Test('Regression - removing a specific moderation permission cannot be bypassed by moderation.manage');
+    $pdo = regression_db();
+    $role = $pdo->query("SELECT permissions FROM roles WHERE name = 'moderator'")->fetchColumn();
+    $perms = json_decode((string)$role, true) ?: [];
+    $perms = array_values(array_filter($perms, fn($p) => $p !== 'threads.merge'));
+    $pdo->prepare("UPDATE roles SET permissions = ? WHERE name = 'moderator'")->execute([json_encode($perms)]);
+    $mod = regression_user($pdo, 'mod_no_merge', 'moderator');
+    $_SESSION = ['user_id' => $mod, 'user_role' => 'moderator', 'session_version' => 1];
+    $app = App::getInstance();
+    $app->authz = new AuthZ($pdo);
+    $threw = false;
+    try {
+        bb_moderation_require('threads.merge');
+    } catch (\Bulletin\ForbiddenException $e) {
+        $threw = true;
+    }
+    $t->assertTrue('Removed specific permission is enforced despite moderation.manage', $threw);
+    App::reset();
+    return $t;
+}
+
 register_tests(
     'test_regression_split_preserves_source_ids_and_visibility',
     'test_regression_merge_transfers_opening_watchers_and_attachments',
@@ -624,5 +977,12 @@ register_tests(
     'test_regression_misc_security_and_helpers',
     'test_regression_totp_and_catalog_only_and_category_roles',
     'test_regression_nested_replies_are_bounded_with_show_more_link',
-    'test_regression_custom_theme_never_gets_false_update'
+    'test_regression_custom_theme_never_gets_false_update',
+    'test_regression_email_queue_lifecycle_and_deduplication',
+    'test_regression_moderation_restricted_audiences_split_status_and_flags',
+    'test_regression_sqlite_sequence_preserved_on_rebuild',
+    'test_regression_second_factor_replay_recovery_and_disable',
+    'test_regression_database_backup_consistent_and_update_aborts',
+    'test_regression_config_manager_update_and_fulltext_fallback_and_warning',
+    'test_regression_moderation_permission_independence'
 );

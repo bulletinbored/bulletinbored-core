@@ -74,7 +74,10 @@ class EnforceSqliteForeignKeys
     {
         $stmt = $pdo->prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?");
         $stmt->execute([$table]);
-        return $stmt->fetchColumn() !== false;
+        $found = $stmt->fetchColumn() !== false;
+        $stmt->closeCursor();
+        unset($stmt);
+        return $found;
     }
 
     /**
@@ -193,7 +196,7 @@ class EnforceSqliteForeignKeys
             try {
                 $pdo->exec($item['sql']);
             } catch (Throwable $e) {
-                error_log('EnforceSqliteForeignKeys: cannot recreate ' . $item['type'] . ' ' . $item['name'] . ': ' . $e->getMessage());
+                throw new RuntimeException('EnforceSqliteForeignKeys: cannot recreate ' . $item['type'] . ' ' . $item['name'] . ': ' . $e->getMessage(), 0, $e);
             }
         }
     }
@@ -237,6 +240,32 @@ class EnforceSqliteForeignKeys
             return;
         }
 
+        // Preserve sqlite_sequence counters: rebuilding copies only existing
+        // rows, which would otherwise lower AUTOINCREMENT counters and allow
+        // deleted IDs to be reused.
+        $savedSequences = [];
+        try {
+            $seqStmt = $pdo->query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'");
+            $hasSeqTable = $seqStmt !== false && $seqStmt->fetchColumn() !== false;
+            if ($seqStmt !== false) {
+                $seqStmt->closeCursor();
+            }
+            unset($seqStmt);
+            if ($hasSeqTable) {
+                $seqRowsStmt = $pdo->query('SELECT name, seq FROM sqlite_sequence');
+                $seqRows = $seqRowsStmt !== false ? $seqRowsStmt->fetchAll(PDO::FETCH_ASSOC) : [];
+                if ($seqRowsStmt !== false) {
+                    $seqRowsStmt->closeCursor();
+                }
+                unset($seqRowsStmt);
+                foreach ($seqRows as $seqRow) {
+                    $savedSequences[(string)$seqRow['name']] = (int)$seqRow['seq'];
+                }
+            }
+        } catch (Throwable $e) {
+            $savedSequences = [];
+        }
+
         $wasInTransaction = $pdo->inTransaction();
         if (!$wasInTransaction) {
             $pdo->exec('PRAGMA foreign_keys = OFF');
@@ -269,6 +298,37 @@ class EnforceSqliteForeignKeys
             }
             foreach ($saved as $table => $items) {
                 $this->recreateIndexesAndTriggers($pdo, $table, $items);
+            }
+
+            // Restore AUTOINCREMENT counters to at least their previous value.
+            if ($savedSequences !== []) {
+                try {
+                    $current = [];
+                    $curStmt = $pdo->query('SELECT name, seq FROM sqlite_sequence');
+                    $curRows = $curStmt !== false ? $curStmt->fetchAll(PDO::FETCH_ASSOC) : [];
+                    if ($curStmt !== false) {
+                        $curStmt->closeCursor();
+                    }
+                    unset($curStmt);
+                    foreach ($curRows as $row) {
+                        $current[(string)$row['name']] = (int)$row['seq'];
+                    }
+                    foreach ($savedSequences as $table => $oldSeq) {
+                        if (!isset($toRebuild[$table])) {
+                            continue;
+                        }
+                        $target = max($oldSeq, $current[$table] ?? 0);
+                        if ($target <= 0) {
+                            continue;
+                        }
+                        $del = $pdo->prepare('DELETE FROM sqlite_sequence WHERE name = ?');
+                        $del->execute([$table]);
+                        $ins = $pdo->prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)');
+                        $ins->execute([$table, $target]);
+                    }
+                } catch (Throwable $e) {
+                    throw new RuntimeException('SQLite foreign-key rebuild failed to preserve sqlite_sequence: ' . $e->getMessage(), 0, $e);
+                }
             }
 
             $fkStmt = $pdo->query('PRAGMA foreign_key_check');

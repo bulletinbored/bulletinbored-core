@@ -43,3 +43,5 @@ docs/phase1-audit-report.md
 RELEASE-NOTES.md
 
 EMAIL_INVIE.md
+data/.config.lock
+data/email_queue_state.json

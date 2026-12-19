@@ -54,8 +54,13 @@ function handle_admin_themes(string $method): \Bulletin\Response|bool
                     $adminThemeError = $result['message'];
                 }
             } elseif (isset($_POST['save_theme_settings'])) {
-                $config['allow_catalog_only'] = !empty($_POST['allow_catalog_only']) ? 1 : 0;
-                if (ConfigManager::save($config)) {
+                $allowCatalogOnly = !empty($_POST['allow_catalog_only']) ? 1 : 0;
+                $saved = ConfigManager::update(function (array $fresh) use ($allowCatalogOnly): array {
+                    $fresh['allow_catalog_only'] = $allowCatalogOnly;
+                    return $fresh;
+                });
+                if ($saved) {
+                    $config = ConfigManager::read();
                     $adminThemeSuccess = t('settings_saved');
                 } else {
                     $adminThemeError = 'Failed to save settings';

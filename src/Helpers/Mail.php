@@ -310,8 +310,40 @@ function send_email($to, $subject, $body) {
 
 
 /**
+ * Whether the email_queue table has the atomic-claim/backoff columns.
+ */
+function email_queue_hardened(PDO $pdo): bool
+{
+    static $cache = [];
+    $key = spl_object_id($pdo);
+    if (array_key_exists($key, $cache)) {
+        return $cache[$key];
+    }
+    try {
+        $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+        if ($driver === 'mysql') {
+            $stmt = $pdo->prepare("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'email_queue' AND COLUMN_NAME IN ('claimed_at','available_at')");
+            $stmt->execute();
+            $cache[$key] = (int)$stmt->fetchColumn() === 2;
+        } else {
+            $stmt = $pdo->query("PRAGMA table_info(email_queue)");
+            $cols = [];
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $cols[(string)($row['name'] ?? '')] = true;
+            }
+            $cache[$key] = isset($cols['claimed_at'], $cols['available_at']);
+        }
+    } catch (\Throwable $e) {
+        $cache[$key] = false;
+    }
+    return $cache[$key];
+}
+
+/**
  * Enqueue an email for deferred delivery. Falls back to direct sending when the
- * queue table is not available (legacy/minimal schemas).
+ * queue table is not available (legacy/minimal schemas). Processing is always
+ * scheduled after a successful enqueue, so verification/reset emails are not
+ * left waiting for an unrelated notification event.
  */
 function queue_email($to, $subject, $body): bool
 {
@@ -330,38 +362,120 @@ function queue_email($to, $subject, $body): bool
         // Queue unavailable: keep the previous behaviour instead of losing mail.
         return send_email($to, $subject, $body);
     }
+    bb_schedule_email_queue_processing();
     return true;
 }
 
 /**
  * Process a small batch of queued emails. Safe to call opportunistically on
  * every request; cron can call it with a larger limit.
+ *
+ * Messages are claimed atomically (single UPDATE pending -> processing), so two
+ * concurrent workers never send the same row twice. Successful messages are
+ * deleted immediately so tokens/links are not retained in clear text; failed
+ * messages use exponential backoff and are purged after the retention window.
+ *
+ * @param callable|null $sender Optional sender override for tests; defaults to send_email().
  */
-function process_email_queue(int $limit = 5): int
+function process_email_queue(int $limit = 5, ?callable $sender = null): int
 {
     $pdo = App::getInstance()->pdo ?? null;
     if (!$pdo instanceof PDO) {
         return 0;
     }
-    $limit = max(1, min(100, $limit));
+    $send = $sender ?? 'send_email';
+    $limit = max(1, min(500, $limit));
+    $sent = 0;
+    $now = time();
+
+    if (email_queue_hardened($pdo)) {
+        $nowSql = date('Y-m-d H:i:s', $now);
+        try {
+            // Recover rows whose worker crashed while claiming them.
+            $stale = date('Y-m-d H:i:s', $now - 900);
+            $pdo->prepare("UPDATE email_queue SET status = 'pending', claimed_at = NULL WHERE status = 'processing' AND (claimed_at IS NULL OR claimed_at < ?)")
+                ->execute([$stale]);
+            $stmt = $pdo->prepare("SELECT id, attempts FROM email_queue WHERE status = 'pending' AND attempts < 5 AND (available_at IS NULL OR available_at <= ?) ORDER BY id ASC LIMIT {$limit}");
+            $stmt->execute([$nowSql]);
+            $candidates = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        } catch (\Throwable $e) {
+            return 0;
+        }
+        foreach ($candidates as $candidate) {
+            $id = (int)$candidate['id'];
+            try {
+                $claim = $pdo->prepare("UPDATE email_queue SET status = 'processing', claimed_at = ?, attempts = attempts + 1 WHERE id = ? AND status = 'pending' AND attempts < 5");
+                $claim->execute([$nowSql, $id]);
+                if ($claim->rowCount() !== 1) {
+                    continue;
+                }
+                $rowStmt = $pdo->prepare("SELECT * FROM email_queue WHERE id = ?");
+                $rowStmt->execute([$id]);
+                $row = $rowStmt->fetch(PDO::FETCH_ASSOC);
+                if (!is_array($row)) {
+                    continue;
+                }
+                $ok = (bool)$send($row['to_email'], $row['subject'], $row['body']);
+                if ($ok) {
+                    // Delete on success: no token/verification link left in DB.
+                    $pdo->prepare("DELETE FROM email_queue WHERE id = ?")->execute([$id]);
+                    $sent++;
+                } else {
+                    $attempts = (int)($row['attempts'] ?? 1);
+                    if ($attempts >= 5) {
+                        $pdo->prepare("UPDATE email_queue SET status = 'failed', body = '', last_error = ?, claimed_at = NULL, available_at = NULL WHERE id = ?")
+                            ->execute(['send_email returned false', $id]);
+                    } else {
+                        $delay = min(3600, 30 * (2 ** max(0, $attempts - 1)));
+                        $available = date('Y-m-d H:i:s', time() + $delay);
+                        $pdo->prepare("UPDATE email_queue SET status = 'pending', body = CASE WHEN attempts >= 5 THEN '' ELSE body END, last_error = ?, claimed_at = NULL, available_at = ? WHERE id = ?")
+                            ->execute(['send_email returned false', $available, $id]);
+                    }
+                }
+            } catch (\Throwable $e) {
+                error_log('process_email_queue: ' . $e->getMessage());
+            }
+        }
+
+        // Periodic privacy cleanup of retained non-pending rows.
+        try {
+            $config = App::getInstance()->config;
+            $days = max(1, (int)($config['email_queue_retention_days'] ?? 7));
+            $cutoff = date('Y-m-d H:i:s', $now - ($days * 86400));
+            $pdo->prepare("DELETE FROM email_queue WHERE status IN ('sent', 'failed') AND created_at < ?")->execute([$cutoff]);
+        } catch (\Throwable $e) {
+        }
+        return $sent;
+    }
+
+    // Legacy table without claimed_at/available_at (pre-migration/minimal schema).
     try {
-        $stmt = $pdo->prepare("SELECT * FROM email_queue WHERE status = 'pending' AND attempts < 5 ORDER BY id ASC LIMIT {$limit}");
+        $stmt = $pdo->prepare("SELECT id FROM email_queue WHERE status = 'pending' AND attempts < 5 ORDER BY id ASC LIMIT {$limit}");
         $stmt->execute();
-        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $ids = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
     } catch (\Throwable $e) {
         return 0;
     }
-    $sent = 0;
-    foreach ($rows as $row) {
-        $ok = send_email($row['to_email'], $row['subject'], $row['body']);
+    foreach ($ids as $id) {
         try {
+            $claim = $pdo->prepare("UPDATE email_queue SET status = 'processing' WHERE id = ? AND status = 'pending'");
+            $claim->execute([$id]);
+            if ($claim->rowCount() !== 1) {
+                continue;
+            }
+            $rowStmt = $pdo->prepare("SELECT * FROM email_queue WHERE id = ?");
+            $rowStmt->execute([$id]);
+            $row = $rowStmt->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($row)) {
+                continue;
+            }
+            $ok = (bool)$send($row['to_email'], $row['subject'], $row['body']);
             if ($ok) {
-                $pdo->prepare("UPDATE email_queue SET status = 'sent', sent_at = ?, attempts = attempts + 1, last_error = NULL WHERE id = ?")
-                    ->execute([date('Y-m-d H:i:s'), $row['id']]);
+                $pdo->prepare("DELETE FROM email_queue WHERE id = ?")->execute([$id]);
                 $sent++;
             } else {
                 $pdo->prepare("UPDATE email_queue SET status = CASE WHEN attempts + 1 >= 5 THEN 'failed' ELSE 'pending' END, attempts = attempts + 1, last_error = ? WHERE id = ?")
-                    ->execute(['send_email returned false', $row['id']]);
+                    ->execute(['send_email returned false', $id]);
             }
         } catch (\Throwable $e) {
             error_log('process_email_queue: ' . $e->getMessage());
@@ -390,4 +504,24 @@ function bb_schedule_email_queue_processing(int $limit = 5): void
             // Never let mail delivery failures affect the request lifecycle.
         }
     });
+}
+
+/**
+ * Periodic opportunistic processing for leftovers (e.g. after a crash or a
+ * failed attempt): at most one small batch per minute across requests.
+ */
+function bb_maybe_process_email_queue_periodic(int $limit = 5): void
+{
+    try {
+        $root = dirname(__DIR__, 2);
+        $stateFile = $root . '/data/email_queue_state.json';
+        $last = is_file($stateFile) ? (int)@file_get_contents($stateFile) : 0;
+        if (time() - $last < 60) {
+            return;
+        }
+        @file_put_contents($stateFile, (string)time(), LOCK_EX);
+        process_email_queue($limit);
+    } catch (\Throwable $e) {
+        // Queue maintenance must never affect request handling.
+    }
 }

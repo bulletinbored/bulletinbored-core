@@ -235,18 +235,32 @@ function handle_thread_view(array $params = []): \Bulletin\Response|bool
         $seen = array_fill_keys(array_map(fn($p) => (int)$p['id'], $rootPosts), true);
 
         // Bound how many descendants each root branch loads on one request.
-        // A truncated branch gets a "show more replies" link
-        // (show_replies=<root id>) that loads the full branch on demand.
+        // Clicking "Show more replies" advances the branch by one bounded
+        // chunk (reply_chunk=2, 3, ...) instead of loading an entire branch in
+        // one request.
         $nestedRepliesLimit = max(1, (int)($config['nested_replies_limit'] ?? 30));
         $expandedRoot = (int)($_GET['show_replies'] ?? 0);
+        $requestedChunk = max(1, min(100, (int)($_GET['reply_chunk'] ?? 1)));
         $moreReplies = [];
         foreach ($rootPosts as $rootPost) {
             $rootId = (int)$rootPost['id'];
-            $branchLimit = ($expandedRoot === $rootId) ? PHP_INT_MAX : $nestedRepliesLimit;
+            $isExpanded = ($expandedRoot === $rootId);
+            $chunk = $isExpanded ? $requestedChunk : 1;
+            $branchLimit = $nestedRepliesLimit * $chunk;
             $loaded = 0;
             $frontier = [$rootId];
             while ($frontier !== []) {
-                $children = bb_fetch_thread_posts($pdo, $threadId, $frontier);
+                $remaining = $branchLimit - $loaded;
+                if ($remaining <= 0) {
+                    $probe = bb_fetch_thread_posts($pdo, $threadId, $frontier, false, 1);
+                    if ($probe !== []) {
+                        $moreReplies[$rootId] = $chunk + 1;
+                    }
+                    break;
+                }
+                // Fetch one extra child to detect truncation without loading
+                // the entire sibling set into memory.
+                $children = bb_fetch_thread_posts($pdo, $threadId, $frontier, false, $remaining + 1);
                 if ($children === []) {
                     break;
                 }
@@ -267,23 +281,32 @@ function handle_thread_view(array $params = []): \Bulletin\Response|bool
                     $loaded++;
                 }
                 if ($truncated) {
-                    $moreReplies[$rootId] = true;
+                    $moreReplies[$rootId] = $chunk + 1;
                     break;
                 }
                 $frontier = $next;
             }
         }
 
-        // Stable #N numbers independent of the nesting order shown on screen.
-        $numbersStmt = $pdo->prepare("
-            SELECT id FROM posts
-            WHERE thread_id = ? AND status = 'visible'
-            ORDER BY created_at ASC, id ASC
-        ");
-        $numbersStmt->execute([$threadId]);
-        $number = 2;
-        foreach ($numbersStmt->fetchAll(PDO::FETCH_COLUMN) as $id) {
-            $postNumbers[(int)$id] = $number++;
+        // Stable #N numbers independent of nesting order, computed only for
+        // the posts actually loaded on this page instead of fetching every ID
+        // in a large thread.
+        $loadedPostIds = array_values(array_unique(array_map(fn($p) => (int)$p['id'], $posts)));
+        if ($loadedPostIds !== []) {
+            $idPh = implode(',', array_fill(0, count($loadedPostIds), '?'));
+            $numbersStmt = $pdo->prepare("
+                SELECT p.id, (
+                    SELECT COUNT(*) FROM posts p2
+                    WHERE p2.thread_id = p.thread_id AND p2.status = 'visible'
+                      AND (p2.created_at < p.created_at OR (p2.created_at = p.created_at AND p2.id <= p.id))
+                ) + 1 AS num
+                FROM posts p
+                WHERE p.id IN ($idPh)
+            ");
+            $numbersStmt->execute($loadedPostIds);
+            foreach ($numbersStmt->fetchAll(PDO::FETCH_ASSOC) as $numRow) {
+                $postNumbers[(int)$numRow['id']] = (int)$numRow['num'];
+            }
         }
     } else {
         $totalStmt = $pdo->prepare("

@@ -238,7 +238,10 @@ function upgrade_compat_core_root(): string
         'smtp_password' => 'secret-value',
     ], JSON_PRETTY_PRINT));
     file_put_contents($root . '/index.php', "<?php // old core\n");
-    file_put_contents($root . '/data/database.sqlite', 'SQLite format 3 placeholder');
+    $fixtureDb = new PDO('sqlite:' . $root . '/data/database.sqlite');
+    $fixtureDb->exec('CREATE TABLE threads (id INTEGER PRIMARY KEY, title TEXT)');
+    $fixtureDb->exec("INSERT INTO threads (id, title) VALUES (1, 'kept')");
+    $fixtureDb = null;
     file_put_contents($root . '/plugins/customplugin/manifest.json', '{"name":"customplugin"}');
     file_put_contents($root . '/plugins/customplugin/plugin.php', '<?php // custom plugin');
     file_put_contents($root . '/themes/customtheme/style.css', '/* custom theme */');

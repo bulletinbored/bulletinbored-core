@@ -40,35 +40,39 @@ function handle_admin_settings_post(): \Bulletin\Response|string|null
         if ($basePath === '/') { $basePath = ''; }
     }
 
-    $config['site_name'] = $siteName;
-    $config['site_tagline'] = $siteTagline;
-    $config['site_icon'] = $siteIcon;
-    $config['site_logo'] = $siteLogo;
-    $config['site_favicon'] = $siteFavicon;
-    $config['timezone'] = $timezone;
-    $config['date_format'] = $dateFormat;
-    $config['time_format'] = $timeFormat;
-    $config['attachments_enabled'] = $attachmentsEnabled;
-    $config['threaded_comments'] = $threadedComments;
-    $config['allow_catalog_only'] = $allowCatalogOnly;
-    $config['plugin_verify_files'] = $pluginVerifyFiles;
-    $config['telemetry'] = $telemetry;
-    $config['app_url'] = $appUrl;
-    $config['base_path'] = $basePath;
+    $removeLogo = isset($_POST['remove_logo']);
+    $removeFavicon = isset($_POST['remove_favicon']);
+    $saved = ConfigManager::update(function (array $fresh) use (
+        $siteName, $siteTagline, $siteIcon, $siteLogo, $siteFavicon,
+        $timezone, $dateFormat, $timeFormat, $attachmentsEnabled,
+        $threadedComments, $allowCatalogOnly, $pluginVerifyFiles,
+        $telemetry, $appUrl, $basePath, $removeLogo, $removeFavicon
+    ): array {
+        $fresh['site_name'] = $siteName;
+        $fresh['site_tagline'] = $siteTagline;
+        $fresh['site_icon'] = $siteIcon;
+        $fresh['site_logo'] = $removeLogo ? '' : $siteLogo;
+        $fresh['site_favicon'] = $removeFavicon ? '' : $siteFavicon;
+        $fresh['timezone'] = $timezone;
+        $fresh['date_format'] = $dateFormat;
+        $fresh['time_format'] = $timeFormat;
+        $fresh['attachments_enabled'] = $attachmentsEnabled;
+        $fresh['threaded_comments'] = $threadedComments;
+        $fresh['allow_catalog_only'] = $allowCatalogOnly;
+        $fresh['plugin_verify_files'] = $pluginVerifyFiles;
+        $fresh['telemetry'] = $telemetry;
+        $fresh['app_url'] = $appUrl;
+        $fresh['base_path'] = $basePath;
+        return $fresh;
+    });
 
-    if (isset($_POST['remove_logo'])) {
-        $config['site_logo'] = '';
-    }
-    if (isset($_POST['remove_favicon'])) {
-        $config['site_favicon'] = '';
-    }
-
-    if (!ConfigManager::save($config)) {
+    if (!$saved) {
         $_SESSION['settings_error'] = 'Failed to save settings: check config.json permissions and disk space';
         header('Cache-Control: no-store');
         include __DIR__ . '/../../../views/admin_settings.php';
         return null;
     }
+    $config = ConfigManager::read();
     $_SESSION['settings_saved'] = true;
     header('Cache-Control: no-store');
     include __DIR__ . '/../../../views/admin_settings.php';
@@ -172,24 +176,28 @@ function handle_admin_smtp_post(): \Bulletin\Response|string|null
         return redirect(url('admin_smtp'));
     }
 
-    $config['mail_method'] = ($_POST['mail_method'] ?? '') === 'smtp' ? 'smtp' : 'mail';
-    $config['mail_host'] = trim($_POST['mail_host'] ?? ($config['mail_host'] ?? ''));
-    $config['mail_port'] = (int)($_POST['mail_port'] ?? ($config['mail_port'] ?? 25));
-    $config['mail_username'] = trim($_POST['mail_username'] ?? ($config['mail_username'] ?? ''));
-    $newPassword = $_POST['mail_password'] ?? '';
-    if ($newPassword !== '') {
-        $config['mail_password'] = $newPassword;
-    }
-    $config['mail_secure'] = in_array($_POST['mail_secure'] ?? '', ['ssl', 'tls'], true) ? $_POST['mail_secure'] : '';
-    $config['mail_timeout'] = (int)($_POST['mail_timeout'] ?? ($config['mail_timeout'] ?? 10));
-    $config['mail_from'] = trim($_POST['mail_from'] ?? ($config['mail_from'] ?? ''));
-    $config['mail_from_name'] = trim($_POST['mail_from_name'] ?? ($config['mail_from_name'] ?? ''));
-    $config['notify_admin_email'] = trim($_POST['notify_admin_email'] ?? ($config['notify_admin_email'] ?? ''));
+    $newPassword = (string)($_POST['mail_password'] ?? '');
+    $saved = ConfigManager::update(function (array $fresh) use ($newPassword): array {
+        $fresh['mail_method'] = ($_POST['mail_method'] ?? '') === 'smtp' ? 'smtp' : 'mail';
+        $fresh['mail_host'] = trim((string)($_POST['mail_host'] ?? ($fresh['mail_host'] ?? '')));
+        $fresh['mail_port'] = (int)($_POST['mail_port'] ?? ($fresh['mail_port'] ?? 25));
+        $fresh['mail_username'] = trim((string)($_POST['mail_username'] ?? ($fresh['mail_username'] ?? '')));
+        if ($newPassword !== '') {
+            $fresh['mail_password'] = $newPassword;
+        }
+        $fresh['mail_secure'] = in_array($_POST['mail_secure'] ?? '', ['ssl', 'tls'], true) ? $_POST['mail_secure'] : '';
+        $fresh['mail_timeout'] = (int)($_POST['mail_timeout'] ?? ($fresh['mail_timeout'] ?? 10));
+        $fresh['mail_from'] = trim((string)($_POST['mail_from'] ?? ($fresh['mail_from'] ?? '')));
+        $fresh['mail_from_name'] = trim((string)($_POST['mail_from_name'] ?? ($fresh['mail_from_name'] ?? '')));
+        $fresh['notify_admin_email'] = trim((string)($_POST['notify_admin_email'] ?? ($fresh['notify_admin_email'] ?? '')));
+        return $fresh;
+    });
 
-    if (!ConfigManager::save($config)) {
+    if (!$saved) {
         $_SESSION['smtp_test_error'] = 'Failed to save SMTP settings: check config.json permissions and disk space';
         return redirect(url('admin_smtp'));
     }
+    $config = ConfigManager::read();
     $_SESSION['smtp_saved'] = true;
     return redirect(url('admin_smtp'));
 

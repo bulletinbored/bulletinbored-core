@@ -31,9 +31,29 @@ function bb_moderation_require(string $permission): void
         }
         throw new \Bulletin\ForbiddenException('Not authorized');
     }
-    if (!$authz->can($userId, $permission) && !$authz->can($userId, 'moderation.manage')) {
-        throw new \Bulletin\ForbiddenException('Not authorized');
+    if ($authz->can($userId, $permission)) {
+        return;
     }
+    // Specific permissions are authoritative for roles that define any of
+    // them: removing one (e.g. threads.merge) must not be bypassed merely
+    // because the umbrella moderation.manage gate is also present. A legacy
+    // role carrying only moderation.manage still works as a gateway.
+    $specific = [
+        'threads.approve', 'threads.delete', 'threads.edit', 'threads.lock',
+        'threads.sticky', 'threads.move', 'threads.split', 'threads.merge',
+        'threads.copy', 'posts.delete', 'posts.edit',
+    ];
+    $hasSpecific = false;
+    foreach ($specific as $perm) {
+        if ($authz->can($userId, $perm)) {
+            $hasSpecific = true;
+            break;
+        }
+    }
+    if (!$hasSpecific && $authz->can($userId, 'moderation.manage')) {
+        return;
+    }
+    throw new \Bulletin\ForbiddenException('Not authorized');
 }
 
 /**
@@ -83,20 +103,40 @@ function bb_duplicate_thread(PDO $pdo, array $sourceThread, int $targetCategoryI
 
     $pdo->beginTransaction();
     try {
-        $ins = $pdo->prepare("
-            INSERT INTO threads (category_id, user_id, title, content, status, visibility, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ");
-        $ins->execute([
-            $targetCategoryId,
-            $sourceThread['user_id'] ?? null,
-            $sourceThread['title'] ?? '',
-            $sourceThread['content'] ?? '',
-            $status,
-            $visibility,
-            $sourceThread['created_at'] ?? date('Y-m-d H:i:s'),
-            $sourceThread['updated_at'] ?? ($sourceThread['created_at'] ?? date('Y-m-d H:i:s')),
-        ]);
+        $copyFlags = bb_thread_flags_supported($pdo);
+        if ($copyFlags) {
+            $ins = $pdo->prepare("
+                INSERT INTO threads (category_id, user_id, title, content, status, visibility, is_sticky, is_locked, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ");
+            $ins->execute([
+                $targetCategoryId,
+                $sourceThread['user_id'] ?? null,
+                $sourceThread['title'] ?? '',
+                $sourceThread['content'] ?? '',
+                $status,
+                $visibility,
+                bb_thread_is_sticky($sourceThread) ? 1 : 0,
+                bb_thread_is_locked($sourceThread) ? 1 : 0,
+                $sourceThread['created_at'] ?? date('Y-m-d H:i:s'),
+                $sourceThread['updated_at'] ?? ($sourceThread['created_at'] ?? date('Y-m-d H:i:s')),
+            ]);
+        } else {
+            $ins = $pdo->prepare("
+                INSERT INTO threads (category_id, user_id, title, content, status, visibility, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ");
+            $ins->execute([
+                $targetCategoryId,
+                $sourceThread['user_id'] ?? null,
+                $sourceThread['title'] ?? '',
+                $sourceThread['content'] ?? '',
+                $status,
+                $visibility,
+                $sourceThread['created_at'] ?? date('Y-m-d H:i:s'),
+                $sourceThread['updated_at'] ?? ($sourceThread['created_at'] ?? date('Y-m-d H:i:s')),
+            ]);
+        }
         $newThreadId = (int)$pdo->lastInsertId();
 
         $postsStmt = $pdo->prepare("SELECT * FROM posts WHERE thread_id = ? ORDER BY created_at ASC, id ASC");
@@ -408,24 +448,58 @@ function handle_split_thread_post(): \Bulletin\Response|bool
         $status = 'visible';
     }
 
+    // Restricted threads derive their audience from the thread owner (profile
+    // followers/private). Assigning the new thread to a different comment
+    // author would silently change who can read the split content.
+    if ($visibility !== 'public'
+        && (int)($firstPost['user_id'] ?? 0) !== (int)($srcThread['user_id'] ?? 0)) {
+        throw new \Bulletin\ValidationException(['visibility' => 'Splitting a restricted thread whose first selected comment belongs to a different author would change its audience']);
+    }
+    // A hidden/pending opening comment must not be promoted into a visible
+    // opening post; keep the new thread at least as restricted as that comment.
+    $firstStatus = (string)($firstPost['status'] ?? 'visible');
+    if (in_array($firstStatus, ['hidden', 'pending'], true) && !in_array($status, ['hidden', 'pending'], true)) {
+        $status = $firstStatus;
+    }
+
     try {
         $pdo->beginTransaction();
 
-        $ins = $pdo->prepare("
-            INSERT INTO threads (category_id, user_id, title, content, status, visibility, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ");
         $now = date('Y-m-d H:i:s');
-        $ins->execute([
-            $srcThread['category_id'] ?? null,
-            $firstPost['user_id'] ?? null,
-            $newTitle,
-            $firstPost['content'] ?? '',
-            $status,
-            $visibility,
-            $firstPost['created_at'] ?? $now,
-            $now,
-        ]);
+        $splitFlags = bb_thread_flags_supported($pdo);
+        if ($splitFlags) {
+            $ins = $pdo->prepare("
+                INSERT INTO threads (category_id, user_id, title, content, status, visibility, is_sticky, is_locked, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ");
+            $ins->execute([
+                $srcThread['category_id'] ?? null,
+                $firstPost['user_id'] ?? null,
+                $newTitle,
+                $firstPost['content'] ?? '',
+                $status,
+                $visibility,
+                bb_thread_is_sticky($srcThread) ? 1 : 0,
+                bb_thread_is_locked($srcThread) ? 1 : 0,
+                $firstPost['created_at'] ?? $now,
+                $now,
+            ]);
+        } else {
+            $ins = $pdo->prepare("
+                INSERT INTO threads (category_id, user_id, title, content, status, visibility, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ");
+            $ins->execute([
+                $srcThread['category_id'] ?? null,
+                $firstPost['user_id'] ?? null,
+                $newTitle,
+                $firstPost['content'] ?? '',
+                $status,
+                $visibility,
+                $firstPost['created_at'] ?? $now,
+                $now,
+            ]);
+        }
         $newThreadId = (int)$pdo->lastInsertId();
 
         // Move replies preserving their IDs and attachments. A moved reply
@@ -513,6 +587,13 @@ function handle_merge_thread_post(): \Bulletin\Response|bool
     $tgtVisibility = bb_effective_thread_visibility($targetThread);
     if (bb_visibility_rank($tgtVisibility) < bb_visibility_rank($srcVisibility)) {
         throw new \Bulletin\ValidationException(['visibility' => 'The target thread is more public than the source thread; merging would expose private content']);
+    }
+    // Restricted threads are scoped to their author (private/followers
+    // audience). Merging them across different authors can expose content to
+    // the target author or their follower graph.
+    if ($srcVisibility !== 'public'
+        && (int)($srcThread['user_id'] ?? 0) !== (int)($targetThread['user_id'] ?? 0)) {
+        throw new \Bulletin\ValidationException(['visibility' => 'Restricted threads owned by different authors cannot be merged']);
     }
     $restrictedStatuses = ['hidden', 'pending'];
     $srcStatus = (string)($srcThread['status'] ?? 'visible');

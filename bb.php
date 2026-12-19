@@ -15,6 +15,7 @@
  *   plugin:enable <name> Enable a plugin
  *   plugin:disable <name> Disable a plugin
  *   cache:flush          Flush all caches
+ *   email-queue          Process pending queued emails (optional cron job)
  *   ratelimit:stats      Show the rate-limit buckets (size, age, top offenders)
  *   ratelimit:gc         Remove expired rate-limit buckets now
  *   doctor               Run system diagnostics
@@ -571,6 +572,20 @@ $registry->register('doctor', 'Run system diagnostics', function($args) use ($pd
     if ($issues > 0) {
         exit(1);
     }
+});
+
+$registry->register('email-queue', 'Process pending queued emails', function($args) use ($pdo, $config) {
+    require_once BB_ROOT . '/src/App.php';
+    require_once BB_ROOT . '/src/Errors.php';
+    require_once BB_ROOT . '/src/helpers.php';
+    $app = App::getInstance();
+    $app->pdo = $pdo;
+    $app->config = $config;
+    $GLOBALS['config'] = $config;
+    $limit = isset($args[0]) ? max(1, (int)$args[0]) : 50;
+    $sent = process_email_queue($limit);
+    success("Processed email queue ({$sent} sent).");
+    output('  Pending: ' . (int)$pdo->query("SELECT COUNT(*) FROM email_queue WHERE status = 'pending'")->fetchColumn());
 });
 
 $registry->register('help', 'Show this help', function($args) use ($registry) {

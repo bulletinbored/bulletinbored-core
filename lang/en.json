@@ -539,7 +539,7 @@
     "can_manage_themes": "Manage themes",
     "can_manage_langs": "Manage languages",
     "totp_code": "Two-factor code",
-    "totp_code_hint": "Leave blank if two-factor is disabled",
+    "totp_code_hint": "6-digit code or recovery code; leave blank if two-factor is disabled",
     "totp_required": "Enter your two-factor authentication code.",
     "totp_invalid": "Invalid two-factor authentication code.",
     "two_factor_auth": "Two-factor authentication",
@@ -571,5 +571,11 @@
     "avatar_too_large": "File is too large. Max 2MB.",
     "avatar_upload_failed": "Failed to move uploaded file. Check directory permissions.",
     "avatar_uploaded": "Avatar uploaded successfully.",
-    "reset_password": "Reset Password"
+    "reset_password": "Reset Password",
+    "totp_or_recovery_code": "6-digit code or recovery code",
+    "totp_recovery_codes_title": "Save these recovery codes now. They will not be shown again.",
+    "totp_recovery_codes_hint": "Each code can be used once to sign in if you lose access to your authenticator app.",
+    "totp_replayed": "This two-factor code has already been used. Wait for the next code.",
+    "totp_configuration_error": "Two-factor authentication is enabled but misconfigured. Use a recovery code or contact an administrator.",
+    "app_url_missing_warning": "No canonical Application URL is configured: password-reset and verification emails cannot be sent. Configure it in"
 }

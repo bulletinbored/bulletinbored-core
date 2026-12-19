@@ -148,6 +148,9 @@ function test_admin_handlers_execute_for_coverage(): Test
     $installedBackup = is_file($installedPath) ? file_get_contents($installedPath) : null;
     $safeFile = dirname(__DIR__) . '/data/.safe_mode';
     $safeBackup = is_file($safeFile) ? file_get_contents($safeFile) : null;
+    $repoConfigPath = dirname(__DIR__) . '/config.json';
+    $repoConfigBackup = is_file($repoConfigPath) ? file_get_contents($repoConfigPath) : null;
+    $repoConfigMode = is_file($repoConfigPath) ? (fileperms($repoConfigPath) & 0777) : null;
 
     $_SESSION = ['user_id' => $userId, 'user_role' => 'admin', 'session_version' => 1, 'csrf_token' => 'coverage-csrf-token'];
     $_SERVER['REQUEST_METHOD'] = 'GET';
@@ -174,6 +177,33 @@ function test_admin_handlers_execute_for_coverage(): Test
         $_SESSION['csrf_token'] = 'coverage-csrf-token';
         $_POST = ['csrf_token' => 'wrong-token'];
         admin_surface_capture(fn() => handle_admin_smtp_post());
+
+        // Valid partial config saves through ConfigManager::update().
+        ConfigManager::save($config);
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        admin_surface_token();
+        $_POST = array_merge($_POST, [
+            'site_name' => 'Coverage Forum Saved',
+            'site_tagline' => 'Tagline',
+            'site_icon' => '',
+            'site_logo' => '',
+            'site_favicon' => '',
+            'timezone' => 'UTC',
+            'date_format' => 'Y-m-d',
+            'time_format' => 'H:i',
+            'app_url' => 'http://localhost',
+            'base_path' => '',
+        ]);
+        admin_surface_capture(fn() => handle_admin_settings_post());
+        admin_surface_token();
+        $_POST = ['allow_catalog_only' => 1, 'plugin_verify_files' => 1];
+        admin_surface_capture(fn() => handle_admin_plugins('POST'));
+        admin_surface_token();
+        $_POST = ['allow_catalog_only' => 1];
+        admin_surface_capture(fn() => handle_admin_themes('POST'));
+        admin_surface_token();
+        $_POST = ['default_lang' => 'en'];
+        admin_surface_capture(fn() => handle_admin_langs('POST'));
         $_SERVER['REQUEST_METHOD'] = 'GET';
         $_GET = [];
         $_POST = [];
@@ -246,6 +276,12 @@ function test_admin_handlers_execute_for_coverage(): Test
             @unlink($safeFile);
         } else {
             file_put_contents($safeFile, $safeBackup);
+        }
+        if ($repoConfigBackup === null) {
+            @unlink($repoConfigPath);
+        } else {
+            file_put_contents($repoConfigPath, $repoConfigBackup);
+            @chmod($repoConfigPath, (int)$repoConfigMode);
         }
         $app->config = $baseConfig;
         $GLOBALS['config'] = $baseConfig;

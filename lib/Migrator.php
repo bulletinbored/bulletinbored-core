@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/DatabaseBackup.php';
+
 /**
  * Migrator.php — file-based migration system.
  *
@@ -557,62 +559,34 @@ class Migrator
      */
     private function backupBeforeMigrations(): void
     {
+        $backupDir = dirname(__DIR__) . '/data/backups';
         try {
             $driver = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
-            $backupDir = dirname(__DIR__) . '/data/backups';
             if ($driver === 'sqlite') {
-                $stmt = $this->pdo->query('PRAGMA database_list');
-                $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-                $file = '';
-                foreach ($rows as $row) {
-                    if (($row['name'] ?? '') === 'main') {
-                        $file = (string)($row['file'] ?? '');
-                        break;
-                    }
+                $config = ['db_driver' => 'sqlite'];
+                if (class_exists('App', false)) {
+                    $config = App::getInstance()->config ?: $config;
                 }
-                if ($file === '' || !is_file($file)) {
-                    return;
+                $result = bb_backup_database($this->pdo, $config, $backupDir, 'pre_migration');
+            } elseif ($driver === 'mysql') {
+                $config = ['db_driver' => 'mysql'];
+                if (class_exists('App', false) && is_array(App::getInstance()->config)) {
+                    $config = App::getInstance()->config;
                 }
-                if (!is_dir($backupDir) && !@mkdir($backupDir, 0755, true) && !is_dir($backupDir)) {
-                    return;
-                }
-                $dest = $backupDir . '/pre_migration_' . date('Ymd_His') . '_' . basename($file);
-                if (!@copy($file, $dest)) {
-                    error_log('Migrator: could not back up SQLite database before migrations');
-                }
+                $result = bb_backup_database($this->pdo, $config, $backupDir, 'pre_migration');
+            } else {
                 return;
             }
-            if ($driver === 'mysql' && class_exists('App', false)) {
-                $config = App::getInstance()->config;
-                if (empty($config['db_name']) || !function_exists('exec')) {
-                    return;
-                }
-                $disabled = (string)ini_get('disable_functions');
-                if (str_contains($disabled, 'exec')) {
-                    return;
-                }
-                if (!is_dir($backupDir) && !@mkdir($backupDir, 0755, true) && !is_dir($backupDir)) {
-                    return;
-                }
-                $dest = $backupDir . '/pre_migration_' . date('Ymd_His') . '.sql';
-                $cmd = sprintf(
-                    'mysqldump --single-transaction --quick -h %s -u %s %s %s > %s 2>/dev/null',
-                    escapeshellarg((string)($config['db_host'] ?? 'localhost')),
-                    escapeshellarg((string)($config['db_user'] ?? '')),
-                    !empty($config['db_pass']) ? '-p' . escapeshellarg((string)$config['db_pass']) : '',
-                    escapeshellarg((string)$config['db_name']),
-                    escapeshellarg($dest)
-                );
-                @exec($cmd, $out, $ret);
-                if ($ret !== 0) {
-                    @unlink($dest);
-                    error_log('Migrator: mysqldump unavailable/failed; pre-migration backup skipped');
-                }
+            if (empty($result['ok'])) {
+                throw new RuntimeException('Pre-migration database backup failed: ' . ($result['error'] ?? 'unknown error'));
             }
+        } catch (RuntimeException $e) {
+            throw $e;
         } catch (Throwable $e) {
-            error_log('Migrator: pre-migration backup failed: ' . $e->getMessage());
+            throw new RuntimeException('Pre-migration database backup failed: ' . $e->getMessage(), 0, $e);
         }
     }
+
 
     public function migrate(): array
     {

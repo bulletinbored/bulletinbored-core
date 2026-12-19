@@ -5,6 +5,7 @@ require_once __DIR__ . '/AtomicFile.php';
 require_once __DIR__ . '/UpdateFetcher.php';
 require_once __DIR__ . '/UpdateBackup.php';
 require_once __DIR__ . '/PackageInstaller.php';
+require_once __DIR__ . '/DatabaseBackup.php';
 
 class UpdateManager
 {
@@ -782,7 +783,12 @@ class UpdateManager
         @file_put_contents($maintenanceFile, (string)time());
 
         try {
-            $this->backupDatabaseBeforeMigrate($dataDir);
+            $dbBackup = $this->backupDatabaseBeforeMigrate($dataDir);
+            if (empty($dbBackup['ok'])) {
+                error_log('BB CORE FAIL: database backup failed, aborting update: ' . ($dbBackup['error'] ?? 'unknown error'));
+                $this->backup->deleteRecursive($tmpExtract);
+                return false;
+            }
 
             $backupPath = $this->backup->backupCore();
             if ($backupPath === null) {
@@ -855,60 +861,27 @@ class UpdateManager
     }
 
     /**
-     * Best-effort database backup before a core update / migrations.
-     * SQLite databases are copied; MySQL/MariaDB use mysqldump when available.
+     * Consistent, verified database backup before a core update.
+     * Returns the helper result; callers abort the update on failure.
+     *
+     * @return array{ok:bool,path:?string,error:?string,skipped:bool}
      */
-    private function backupDatabaseBeforeMigrate(string $dataDir): void
+    private function backupDatabaseBeforeMigrate(string $dataDir): array
     {
         $configPath = rtrim($this->rootDir, '/') . '/config.json';
         if (!is_file($configPath)) {
-            return;
+            return ['ok' => true, 'path' => null, 'error' => null, 'skipped' => true];
         }
         $config = json_decode((string)@file_get_contents($configPath), true);
         if (!is_array($config)) {
-            return;
+            // Let finalization report the corrupted config; there is no usable
+            // database configuration to back up from.
+            return ['ok' => true, 'path' => null, 'error' => null, 'skipped' => true];
         }
         $backupDir = rtrim($dataDir, '/') . '/backups';
-        if (!is_dir($backupDir) && !@mkdir($backupDir, 0755, true) && !is_dir($backupDir)) {
-            error_log('UpdateManager: cannot create database backup directory');
-            return;
-        }
-        $driver = (string)($config['db_driver'] ?? 'sqlite');
-        $stamp = date('Ymd_His') . '_' . bin2hex(random_bytes(3));
-        if ($driver === 'sqlite') {
-            $dbPath = (string)($config['db_path'] ?? 'data/database.sqlite');
-            if ($dbPath !== '' && $dbPath[0] !== '/') {
-                $dbPath = rtrim($this->rootDir, '/') . '/' . $dbPath;
-            }
-            if (is_file($dbPath)) {
-                $dest = $backupDir . '/db_' . $stamp . '_' . basename($dbPath);
-                if (!@copy($dbPath, $dest)) {
-                    error_log('UpdateManager: could not copy SQLite database to ' . $dest);
-                }
-            }
-            return;
-        }
-        if (function_exists('exec') && (string)$config['db_name'] !== '') {
-            $disabled = (string)ini_get('disable_functions');
-            if (str_contains($disabled, 'exec')) {
-                return;
-            }
-            $dest = $backupDir . '/db_' . $stamp . '.sql';
-            $cmd = sprintf(
-                'mysqldump --single-transaction --quick -h %s -u %s %s %s > %s 2>/dev/null',
-                escapeshellarg((string)($config['db_host'] ?? 'localhost')),
-                escapeshellarg((string)($config['db_user'] ?? '')),
-                !empty($config['db_pass']) ? '-p' . escapeshellarg((string)$config['db_pass']) : '',
-                escapeshellarg((string)$config['db_name']),
-                escapeshellarg($dest)
-            );
-            @exec($cmd, $output, $ret);
-            if ($ret !== 0) {
-                @unlink($dest);
-                error_log('UpdateManager: mysqldump unavailable or failed; database backup skipped');
-            }
-        }
+        return bb_backup_database(null, $config, $backupDir, 'db');
     }
+
 
     /**
      * Extract a version number from a package VERSION file.

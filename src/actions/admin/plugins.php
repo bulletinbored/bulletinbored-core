@@ -25,10 +25,15 @@ function handle_admin_plugins(string $method): \Bulletin\Response|bool
                     log_admin_action('plugin_safe_mode_enable');
                 }
             } elseif (isset($_POST['save_plugin_settings'])) {
-                $config['allow_catalog_only'] = !empty($_POST['allow_catalog_only']) ? 1 : 0;
-                $config['plugin_verify_files'] = !empty($_POST['plugin_verify_files']) ? 1 : 0;
-
-                if (ConfigManager::save($config)) {
+                $allowCatalogOnly = !empty($_POST['allow_catalog_only']) ? 1 : 0;
+                $verifyFiles = !empty($_POST['plugin_verify_files']) ? 1 : 0;
+                $saved = ConfigManager::update(function (array $fresh) use ($allowCatalogOnly, $verifyFiles): array {
+                    $fresh['allow_catalog_only'] = $allowCatalogOnly;
+                    $fresh['plugin_verify_files'] = $verifyFiles;
+                    return $fresh;
+                });
+                if ($saved) {
+                    $config = ConfigManager::read();
                     $adminPluginSuccess = t('settings_saved');
                 } else {
                     $adminPluginError = 'Failed to save settings';

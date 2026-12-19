@@ -46,16 +46,21 @@ function handle_admin_langs(string $method)
             $langError = 'You are performing too many language operations. Please try again later.';
         } else {
             if (isset($_POST['save_lang_settings'])) {
-                $defaultLang = trim($_POST['default_lang'] ?? $config['default_lang'] ?? 'en');
-                $config['default_lang'] = $defaultLang;
+                $defaultLang = trim((string)($_POST['default_lang'] ?? ($config['default_lang'] ?? 'en')));
                 $installedLangs = [];
                 foreach (glob(__DIR__ . '/../../../lang/*.json') as $file) {
                     $installedLangs[] = basename($file, '.json');
                 }
-                $config['available_langs'] = array_values(array_unique($installedLangs));
-                if (!ConfigManager::save($config)) {
+                $installedLangs = array_values(array_unique($installedLangs));
+                $saved = ConfigManager::update(function (array $fresh) use ($defaultLang, $installedLangs): array {
+                    $fresh['default_lang'] = $defaultLang;
+                    $fresh['available_langs'] = $installedLangs;
+                    return $fresh;
+                });
+                if (!$saved) {
                     $langError = 'Failed to save language settings: check config.json permissions and disk space';
                 } else {
+                    $config = ConfigManager::read();
                     $_SESSION['lang_success'] = 'Language settings saved';
                     return redirect(url('admin_langs'));
                 }

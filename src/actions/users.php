@@ -94,13 +94,19 @@ function handle_login(string $method): \Bulletin\Response|bool
                 $error = 'user_suspended';
             } elseif (empty($user['email_verified'])) {
                 $error = 'email_not_verified';
-            } elseif (!empty($user['totp_enabled']) && !empty($user['totp_secret'])) {
-                $totpCode = trim((string)($_POST['totp_code'] ?? ''));
-                if ($totpCode === '') {
-                    $error = 'totp_required';
-                } elseif (!Totp::verify((string)$user['totp_secret'], $totpCode)) {
-                    $error = 'totp_invalid';
-                    log_security_event('login_totp_failed', ['username' => $username]);
+            } elseif (!empty($user['totp_enabled'])) {
+                // Fail closed when 2FA is marked enabled but the secret is
+                // missing; never silently skip the second factor.
+                if (empty($user['totp_secret'])) {
+                    $error = 'totp_configuration_error';
+                    log_security_event('login_totp_misconfigured', ['username' => $username]);
+                } else {
+                    $totpCode = trim((string)($_POST['totp_code'] ?? ''));
+                    $secondFactor = bb_verify_second_factor($pdo, $user, $totpCode);
+                    if (empty($secondFactor['ok'])) {
+                        $error = (string)($secondFactor['error'] ?? 'totp_invalid');
+                        log_security_event('login_totp_failed', ['username' => $username, 'reason' => $error]);
+                    }
                 }
                 if ($error === '') {
                     // 2FA succeeded: continue with the normal login below.
@@ -443,28 +449,41 @@ function handle_edit_profile(string $method): \Bulletin\Response|bool
         if (isset($_POST['totp_action'])) {
             $totpAction = (string)$_POST['totp_action'];
             $password = (string)($_POST['totp_password'] ?? '');
-            $stmt = $pdo->prepare("SELECT password, totp_secret FROM users WHERE id = ?");
+            $stmt = $pdo->prepare("SELECT id, password, totp_secret, totp_enabled, totp_last_used_step, totp_recovery_codes FROM users WHERE id = ?");
             $stmt->execute([$_SESSION['user_id']]);
             $me = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
             if (empty($me['password']) || !password_verify($password, (string)$me['password'])) {
                 $_SESSION['profile_error'] = t('password_incorrect');
                 return redirect(url('edit_profile'));
             }
+            $code = trim((string)($_POST['totp_code'] ?? ''));
             if ($totpAction === 'enable') {
                 $pendingSecret = (string)($_SESSION['totp_setup_secret'] ?? '');
-                $code = trim((string)($_POST['totp_code'] ?? ''));
-                if ($pendingSecret === '' || !Totp::verify($pendingSecret, $code)) {
+                $step = $pendingSecret !== '' ? Totp::verifyCode($pendingSecret, $code) : null;
+                if ($step === null) {
                     $_SESSION['profile_error'] = t('totp_invalid');
                     return redirect(url('edit_profile'));
                 }
-                $pdo->prepare("UPDATE users SET totp_secret = ?, totp_enabled = 1 WHERE id = ?")
-                    ->execute([$pendingSecret, $_SESSION['user_id']]);
+                $recoveryCodes = Totp::generateRecoveryCodes(8);
+                $recoveryHashes = Totp::hashRecoveryCodes($recoveryCodes);
+                $pdo->prepare("UPDATE users SET totp_secret = ?, totp_enabled = 1, totp_last_used_step = ?, totp_recovery_codes = ? WHERE id = ?")
+                    ->execute([$pendingSecret, $step, json_encode($recoveryHashes), $_SESSION['user_id']]);
+                bb_bump_sessions_keep_current($pdo, (int)$_SESSION['user_id']);
                 unset($_SESSION['totp_setup_secret']);
+                $_SESSION['totp_recovery_codes_flash'] = $recoveryCodes;
                 $_SESSION['profile_success'] = t('totp_enabled');
             } elseif ($totpAction === 'disable') {
-                $pdo->prepare("UPDATE users SET totp_secret = NULL, totp_enabled = 0 WHERE id = ?")
+                $me['id'] = (int)($me['id'] ?? $_SESSION['user_id']);
+                $secondFactor = bb_verify_second_factor($pdo, $me, $code);
+                if (empty($secondFactor['ok'])) {
+                    $err = (string)($secondFactor['error'] ?? 'totp_invalid');
+                    $_SESSION['profile_error'] = t($err);
+                    return redirect(url('edit_profile'));
+                }
+                $pdo->prepare("UPDATE users SET totp_secret = NULL, totp_enabled = 0, totp_last_used_step = NULL, totp_recovery_codes = NULL WHERE id = ?")
                     ->execute([$_SESSION['user_id']]);
-                unset($_SESSION['totp_setup_secret']);
+                bb_bump_sessions_keep_current($pdo, (int)$_SESSION['user_id']);
+                unset($_SESSION['totp_setup_secret'], $_SESSION['totp_recovery_codes_flash']);
                 $_SESSION['profile_success'] = t('totp_disabled');
             }
             return redirect(url('edit_profile'));
@@ -596,6 +615,8 @@ function handle_edit_profile(string $method): \Bulletin\Response|bool
     $totpStmt->execute([(int)($_SESSION['user_id'] ?? 0)]);
     $totpRow = $totpStmt->fetch(PDO::FETCH_ASSOC) ?: [];
     $totpEnabled = !empty($totpRow['totp_enabled']);
+    $totpRecoveryCodesFlash = $_SESSION['totp_recovery_codes_flash'] ?? null;
+    unset($_SESSION['totp_recovery_codes_flash']);
     if (!$totpEnabled && !isset($_SERVER['totp_setup_secret'])) {
         if (empty($_SESSION['totp_setup_secret'])) {
             $_SESSION['totp_setup_secret'] = Totp::generateSecret();

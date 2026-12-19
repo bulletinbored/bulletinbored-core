@@ -110,6 +110,13 @@ function bb_search_condition(PDO $pdo, string $query, string $alias = 't'): ?arr
     if ($terms === []) {
         return null;
     }
+    // Avoid driver-specific minimum-token-length surprises (MySQL InnoDB
+    // ignores tokens shorter than 3 chars, FTS5 may match prefixes only).
+    foreach ($terms as $term) {
+        if ((function_exists('mb_strlen') ? mb_strlen($term) : strlen($term)) < 3) {
+            return null;
+        }
+    }
     try {
         if ($driver === 'sqlite') {
             $match = implode(' AND ', array_map(fn($t) => '"' . str_replace('"', '""', $t) . '"*', $terms));
@@ -169,18 +176,6 @@ function fetch_threads(array $opts = []) {
         $where[] = "t.category_id = ?";
         $params[] = $categoryId;
     }
-    if ($search) {
-        $fulltext = bb_search_condition($pdo, (string)$search, 't');
-        if ($fulltext !== null) {
-            $where[] = $fulltext['sql'];
-            $params = array_merge($params, $fulltext['params']);
-        } else {
-            $where[] = "(t.title LIKE ? OR t.content LIKE ?)";
-            $params[] = "%{$search}%";
-            $params[] = "%{$search}%";
-        }
-    }
-
     // Core-enforced visibility: works for classic threads and for social posts,
     // and keeps private/followers-only content hidden even if the social plugin
     // is disabled. The join to users is required by the profile-visibility part.
@@ -196,8 +191,6 @@ function fetch_threads(array $opts = []) {
         $where[] = $audience['sql'];
         $params = array_merge($params, $audience['params']);
     }
-
-    $whereSql = implode(' AND ', $where);
 
     $orderBy = match($sort) {
         'replies' => "(SELECT COUNT(*) FROM posts WHERE thread_id = t.id AND status = 'visible') DESC, t.id DESC",
@@ -221,46 +214,87 @@ function fetch_threads(array $opts = []) {
     }
 
     $profileVisibilitySelect = bb_profile_visibility_select('u');
-    $stmt = $pdo->prepare("
-        SELECT t.*, u.username AS author, u.avatar AS author_avatar,
-               {$profileVisibilitySelect},
-               c.name AS category_name, c.id AS category_id,
-               COALESCE(t.views, 0) AS view_count,
-               (SELECT COUNT(*) FROM posts WHERE thread_id = t.id AND status = 'visible') AS reply_count,
-               lp.user_id AS last_author_id,
-               lu.username AS last_author,
-               lu.avatar AS last_author_avatar,
-               lp.created_at AS last_post_at,
-               lp.id AS last_post_id,
-               lp.content AS last_post_content
-        FROM threads t
-        JOIN users u ON t.user_id = u.id
-        LEFT JOIN categories c ON t.category_id = c.id
-        LEFT JOIN posts lp ON lp.id = (
-            SELECT lp2.id
-            FROM posts lp2
-            WHERE lp2.thread_id = t.id AND lp2.status = 'visible'
-            ORDER BY lp2.created_at DESC, lp2.id DESC
-            LIMIT 1
-        )
-        LEFT JOIN users lu ON lu.id = lp.user_id
-        WHERE {$whereSql}
-        ORDER BY {$orderBy}
-        LIMIT ? OFFSET ?
-    ");
-    $stmt->execute([...$params, $perPage, $offset]);
-    $threads = $stmt->fetchAll();
+    $runQuery = function (?array $searchCondition, bool $useLike) use (
+        $pdo, $where, $params, $search, $orderBy, $profileVisibilitySelect, $perPage, $offset, $page, $sort
+    ): array {
+        $whereParts = $where;
+        $queryParams = $params;
+        if ($search !== '') {
+            if ($useLike) {
+                $whereParts[] = "(t.title LIKE ? OR t.content LIKE ?)";
+                $likeTerm = '%' . $search . '%';
+                $queryParams[] = $likeTerm;
+                $queryParams[] = $likeTerm;
+            } elseif ($searchCondition !== null) {
+                $whereParts[] = $searchCondition['sql'];
+                $queryParams = array_merge($queryParams, $searchCondition['params']);
+            }
+        }
+        $whereSql = implode(' AND ', $whereParts);
+        $stmt = $pdo->prepare("
+            SELECT t.*, u.username AS author, u.avatar AS author_avatar,
+                   {$profileVisibilitySelect},
+                   c.name AS category_name, c.id AS category_id,
+                   COALESCE(t.views, 0) AS view_count,
+                   (SELECT COUNT(*) FROM posts WHERE thread_id = t.id AND status = 'visible') AS reply_count,
+                   lp.user_id AS last_author_id,
+                   lu.username AS last_author,
+                   lu.avatar AS last_author_avatar,
+                   lp.created_at AS last_post_at,
+                   lp.id AS last_post_id,
+                   lp.content AS last_post_content
+            FROM threads t
+            JOIN users u ON t.user_id = u.id
+            LEFT JOIN categories c ON t.category_id = c.id
+            LEFT JOIN posts lp ON lp.id = (
+                SELECT lp2.id
+                FROM posts lp2
+                WHERE lp2.thread_id = t.id AND lp2.status = 'visible'
+                ORDER BY lp2.created_at DESC, lp2.id DESC
+                LIMIT 1
+            )
+            LEFT JOIN users lu ON lu.id = lp.user_id
+            WHERE {$whereSql}
+            ORDER BY {$orderBy}
+            LIMIT ? OFFSET ?
+        ");
+        $stmt->execute([...$queryParams, $perPage, $offset]);
+        $threads = $stmt->fetchAll();
 
-    $countStmt = $pdo->prepare("SELECT COUNT(*) FROM threads t JOIN users u ON u.id = t.user_id WHERE {$whereSql}");
-    $countStmt->execute($params);
-    $total = (int)$countStmt->fetchColumn();
-    $totalPages = max(1, (int)ceil($total / $perPage));
+        $countStmt = $pdo->prepare("SELECT COUNT(*) FROM threads t JOIN users u ON u.id = t.user_id WHERE {$whereSql}");
+        $countStmt->execute($queryParams);
+        $total = (int)$countStmt->fetchColumn();
+        $totalPages = max(1, (int)ceil($total / $perPage));
+        return [
+            'threads' => $threads,
+            'total' => $total,
+            'pages' => $totalPages,
+            'page' => $page,
+            'sort' => $sort,
+        ];
+    };
 
-    return [
-        'threads' => $threads,
-        'total' => $total,
-        'pages' => $totalPages,
-        'page' => $page,
-        'sort' => $sort,
-    ];
+    if ($search === '') {
+        return $runQuery(null, false);
+    }
+    $fulltext = bb_search_condition($pdo, (string)$search, 't');
+    if ($fulltext === null) {
+        return $runQuery(null, true);
+    }
+    try {
+        $result = $runQuery($fulltext, false);
+        // Full-text indexes tokenise words; retry with LIKE when they produce
+        // no matches so substring-style searches keep working across drivers.
+        if (empty($result['threads'])) {
+            $likeResult = $runQuery(null, true);
+            if (!empty($likeResult['total'])) {
+                return $likeResult;
+            }
+        }
+        return $result;
+    } catch (Throwable $e) {
+        // Partially created/misconfigured FTS indexes must never break search.
+        error_log('Full-text search failed, falling back to LIKE: ' . $e->getMessage());
+        return $runQuery(null, true);
+    }
 }

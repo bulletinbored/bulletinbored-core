@@ -24,7 +24,7 @@
                 </div>
                 <div class="mb-3">
                     <label class="form-label"><?= t('totp_code') ?></label>
-                    <input type="text" name="totp_code" class="form-control" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="<?= t('totp_code_hint') ?>">
+                    <input type="text" name="totp_code" class="form-control" autocomplete="one-time-code" maxlength="32" placeholder="<?= t('totp_code_hint') ?>">
                 </div>
                 <?php if (!empty($GLOBALS['pluginManager']) && method_exists($GLOBALS['pluginManager'], 'runHook')) { $GLOBALS['pluginManager']->runHook('login_form_before_submit'); } ?>
                 <button type="submit" class="btn btn-brand w-100"><?= t('login') ?></button>

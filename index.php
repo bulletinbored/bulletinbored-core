@@ -72,8 +72,9 @@ register_shutdown_function(function () use ($telemetry, $bbTelemetryCounts): voi
             @fastcgi_finish_request();
         }
         $telemetry->maybePing($bbTelemetryCounts[0], $bbTelemetryCounts[1]);
+        bb_maybe_process_email_queue_periodic(5);
     } catch (\Throwable $e) {
-        // Telemetry must never affect request handling.
+        // Telemetry/queue maintenance must never affect request handling.
     }
 });
 

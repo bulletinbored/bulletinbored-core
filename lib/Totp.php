@@ -47,7 +47,7 @@ final class Totp
         return $out;
     }
 
-    public static function code(string $secret, int $timestamp = null, int $period = 30, int $digits = 6): string
+    public static function code(string $secret, ?int $timestamp = null, int $period = 30, int $digits = 6): string
     {
         $timestamp = $timestamp ?? time();
         $key = self::base32Decode($secret);
@@ -62,20 +62,71 @@ final class Totp
         return str_pad((string)($value % (10 ** $digits)), $digits, '0', STR_PAD_LEFT);
     }
 
-    public static function verify(string $secret, string $code, int $window = 1, int $period = 30): bool
+    /**
+     * Verify a TOTP code and return the matched time step (for replay
+     * protection), or null when invalid.
+     */
+    public static function verifyCode(string $secret, string $code, int $window = 1, int $period = 30, ?int $now = null): ?int
     {
         $code = preg_replace('/\s+/', '', $code) ?? '';
         if ($secret === '' || !preg_match('/^\d{6}$/', $code)) {
-            return false;
+            return null;
         }
-        $now = time();
+        $now = $now ?? time();
         for ($i = -$window; $i <= $window; $i++) {
-            $expected = self::code($secret, $now + ($i * $period));
+            $timestamp = $now + ($i * $period);
+            $expected = self::code($secret, $timestamp, $period);
             if (hash_equals($expected, $code)) {
-                return true;
+                return intdiv($timestamp, $period);
             }
         }
-        return false;
+        return null;
+    }
+
+    public static function verify(string $secret, string $code, int $window = 1, int $period = 30): bool
+    {
+        return self::verifyCode($secret, $code, $window, $period) !== null;
+    }
+
+    /**
+     * Generate one-time recovery codes (8 characters, 4-4 formatted).
+     *
+     * @return string[]
+     */
+    public static function generateRecoveryCodes(int $count = 8): array
+    {
+        $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        $codes = [];
+        while (count($codes) < $count) {
+            $raw = '';
+            for ($i = 0; $i < 8; $i++) {
+                $raw .= $alphabet[random_int(0, strlen($alphabet) - 1)];
+            }
+            $code = substr($raw, 0, 4) . '-' . substr($raw, 4, 4);
+            $codes[$code] = true;
+        }
+        return array_keys($codes);
+    }
+
+    public static function normalizeRecoveryCode(string $code): string
+    {
+        return preg_replace('/[^A-Z0-9]/', '', strtoupper($code)) ?? '';
+    }
+
+    /**
+     * @param string[] $codes
+     * @return string[]
+     */
+    public static function hashRecoveryCodes(array $codes): array
+    {
+        $out = [];
+        foreach ($codes as $code) {
+            $normalized = self::normalizeRecoveryCode((string)$code);
+            if ($normalized !== '') {
+                $out[] = hash('sha256', $normalized);
+            }
+        }
+        return $out;
     }
 
     public static function provisioningUri(string $secret, string $account, string $issuer = 'bulletinbored'): string
