@@ -139,6 +139,7 @@ function handle_admin_get_images(): \Bulletin\Response|bool
 
 function handle_admin_smtp_get(): \Bulletin\Response|bool
 {
+    global $config;
     bb_require_permission('settings.manage');
     include __DIR__ . '/../../../views/admin_smtp.php';
     return true;
