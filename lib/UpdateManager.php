@@ -17,6 +17,8 @@ class UpdateManager
     private UpdateBackup $backup;
     private string $rootDir;
     private bool $allowPrerelease;
+    private ?array $languageCatalog = null;
+    private ?string $languageCatalogBase = null;
 
     public function __construct(
         string $manifestPath,
@@ -337,7 +339,311 @@ class UpdateManager
             $this->recordCheck('themes', $key, $remote);
         }
 
+        $results['languages'] = $this->checkLanguages();
+
         return $results;
+    }
+
+    /**
+     * GitHub blob SHA of a file: sha1("blob <size>\0<content>"). The language
+     * repository publishes this hash for every pack in langs.json, so it can be
+     * compared directly with the bytes on disk and with downloaded content.
+     */
+    public static function blobSha(string $content): string
+    {
+        return sha1('blob ' . strlen($content) . "\0" . $content);
+    }
+
+    private function languageMirrorBase(?string $mirrorBase = null): ?string
+    {
+        $base = $mirrorBase !== null ? $mirrorBase : $this->updateMirror;
+        if ($base === null) {
+            return null;
+        }
+        $base = trim($base);
+        return $base === '' ? null : rtrim($base, '/');
+    }
+
+    /**
+     * Fetch and validate the language pack index published by the mirror.
+     *
+     * @return array<string, array{sha:string,url:string,file:string}>
+     */
+    public function getLanguageCatalog(bool $forceRefresh = false, ?string $mirrorBase = null): array
+    {
+        $base = $this->languageMirrorBase($mirrorBase);
+        if ($base === null) {
+            return [];
+        }
+        if (!$forceRefresh
+            && $this->languageCatalog !== null
+            && $this->languageCatalogBase === $base) {
+            return $this->languageCatalog;
+        }
+
+        $this->languageCatalog = [];
+        $this->languageCatalogBase = $base;
+        $json = $this->fetcher->httpGet($base . '/langs.json', 10);
+        if ($json === null || $json === '') {
+            return $this->languageCatalog;
+        }
+        $decoded = json_decode($json, true);
+        if (!is_array($decoded)) {
+            return $this->languageCatalog;
+        }
+
+        $catalog = [];
+        foreach ($decoded as $code => $entry) {
+            if (!is_string($code) || !is_array($entry)) {
+                continue;
+            }
+            $code = strtolower(trim($code));
+            if (!$this->isValidLanguageCode($code)) {
+                continue;
+            }
+            $sha = isset($entry['sha']) && is_string($entry['sha']) ? trim($entry['sha']) : '';
+            $url = isset($entry['url']) && is_string($entry['url']) ? trim($entry['url']) : '';
+            if ($sha === '' || $url === '' || strlen($sha) > 128) {
+                continue;
+            }
+            $relative = $this->sanitizeLanguagePath($url);
+            if ($relative === null) {
+                continue;
+            }
+            $displayFile = isset($entry['file']) && is_string($entry['file']) && trim($entry['file']) !== ''
+                ? basename(trim($entry['file']))
+                : basename($relative);
+            $catalog[$code] = [
+                'sha' => strtolower($sha),
+                'url' => $relative,
+                'file' => $displayFile,
+            ];
+        }
+        ksort($catalog);
+        $this->languageCatalog = $catalog;
+        return $this->languageCatalog;
+    }
+
+    private function isValidLanguageCode(string $code): bool
+    {
+        return (bool)preg_match('/^[a-z][a-z0-9_]{0,31}$/', $code);
+    }
+
+    /**
+     * Accept only relative JSON paths inside the mirror (no scheme, host,
+     * traversal or backslashes).
+     */
+    private function sanitizeLanguagePath(string $url): ?string
+    {
+        if ($url === '' || str_contains($url, "\0") || str_contains($url, '\\')) {
+            return null;
+        }
+        if (str_starts_with($url, '//')) {
+            return null;
+        }
+        $parsed = parse_url($url);
+        if ($parsed === false || isset($parsed['scheme']) || isset($parsed['host'])) {
+            return null;
+        }
+        $path = ltrim((string)($parsed['path'] ?? $url), '/');
+        if ($path === '' || str_contains($path, '..')) {
+            return null;
+        }
+        if (!preg_match('#^[A-Za-z0-9._/-]+$#', $path)) {
+            return null;
+        }
+        if (!str_ends_with(strtolower($path), '.json')) {
+            return null;
+        }
+        return $path;
+    }
+
+    /**
+     * Compare installed language files with the mirror catalog.
+     *
+     * @return array<string, array{installed:bool,local_sha:?string,remote:?string,sha:?string,url:?string,file:string,update_available:bool,installable:bool}>
+     */
+    public function checkLanguages(bool $forceRefresh = false, ?string $mirrorBase = null): array
+    {
+        $base = $this->languageMirrorBase($mirrorBase);
+        $catalog = $this->getLanguageCatalog($forceRefresh, $mirrorBase);
+
+        $installed = [];
+        $langDir = rtrim($this->rootDir, '/') . '/lang';
+        foreach (glob($langDir . '/*.json') ?: [] as $file) {
+            $code = strtolower(basename($file, '.json'));
+            if (!$this->isValidLanguageCode($code)) {
+                continue;
+            }
+            $raw = @file_get_contents($file);
+            if ($raw === false) {
+                continue;
+            }
+            $installed[$code] = self::blobSha($raw);
+        }
+
+        $codes = array_values(array_unique(array_merge(array_keys($installed), array_keys($catalog))));
+        sort($codes);
+
+        $results = [];
+        foreach ($codes as $code) {
+            $isInstalled = array_key_exists($code, $installed);
+            $localSha = $installed[$code] ?? null;
+            $remote = $catalog[$code] ?? null;
+            $remoteSha = $remote['sha'] ?? null;
+            $updateAvailable = $isInstalled
+                && $localSha !== null
+                && $remoteSha !== null
+                && !hash_equals($remoteSha, strtolower($localSha));
+            $results[$code] = [
+                'installed' => $isInstalled,
+                'local_sha' => $localSha,
+                'remote' => $remoteSha,
+                'sha' => $remoteSha,
+                'url' => $remote['url'] ?? null,
+                'file' => $remote['file'] ?? ($code . '.json'),
+                'update_available' => $updateAvailable,
+                'installable' => !$isInstalled && $remote !== null,
+            ];
+            if ($isInstalled) {
+                $updateUrl = ($updateAvailable && $base !== null && $remote !== null)
+                    ? $base . '/' . $remote['url']
+                    : null;
+                $this->recordCheck('languages', $code, $remoteSha, $updateUrl);
+            }
+        }
+        return $results;
+    }
+
+    /**
+     * Install a language pack that is not present yet. Returns false when it
+     * already exists, is not in the verified mirror index, or fails validation.
+     */
+    public function installLanguage(string $code, ?string $mirrorBase = null): bool
+    {
+        $code = strtolower(trim($code));
+        if (!$this->isValidLanguageCode($code)) {
+            return false;
+        }
+        $dest = rtrim($this->rootDir, '/') . '/lang/' . $code . '.json';
+        if (file_exists($dest)) {
+            return false;
+        }
+        return $this->applyLanguagePack($code, false, null, $mirrorBase);
+    }
+
+    /**
+     * Update an installed language pack to the version in the mirror index.
+     * The mirror URL is resolved from the validated index, not from the
+     * request, and the downloaded bytes must match the published blob SHA.
+     */
+    public function applyLanguageUpdate(string $code, ?string $expectedSha = null, ?string $mirrorBase = null): bool
+    {
+        $code = strtolower(trim($code));
+        if (!$this->isValidLanguageCode($code)) {
+            return false;
+        }
+        $dest = rtrim($this->rootDir, '/') . '/lang/' . $code . '.json';
+        if (!is_file($dest)) {
+            return false;
+        }
+        $expectedSha = $expectedSha !== null ? strtolower(trim($expectedSha)) : null;
+        return $this->applyLanguagePack($code, true, $expectedSha !== '' ? $expectedSha : null, $mirrorBase);
+    }
+
+    private function applyLanguagePack(string $code, bool $requireInstalled, ?string $expectedSha, ?string $mirrorBase): bool
+    {
+        $base = $this->languageMirrorBase($mirrorBase);
+        if ($base === null) {
+            return false;
+        }
+        $catalog = $this->getLanguageCatalog(false, $base);
+        $remote = $catalog[$code] ?? null;
+        if ($remote === null) {
+            error_log('UpdateManager: language pack not found in mirror index: ' . $code);
+            return false;
+        }
+        if ($expectedSha !== null && !hash_equals($remote['sha'], $expectedSha)) {
+            error_log('UpdateManager: language pack index changed for ' . $code . ', refusing stale update');
+            return false;
+        }
+
+        $dest = rtrim($this->rootDir, '/') . '/lang/' . $code . '.json';
+        if ($requireInstalled && !is_file($dest)) {
+            return false;
+        }
+        if (!$requireInstalled && file_exists($dest)) {
+            return false;
+        }
+        if ($requireInstalled && is_file($dest)) {
+            $current = @file_get_contents($dest);
+            if ($current !== false && hash_equals($remote['sha'], strtolower(self::blobSha($current)))) {
+                return false;
+            }
+        }
+
+        $url = $base . '/' . $remote['url'];
+        $raw = $this->fetcher->httpGet($url, 20);
+        if ($raw === null || $raw === '') {
+            error_log('UpdateManager: failed to download language pack ' . $code);
+            return false;
+        }
+        if (!hash_equals($remote['sha'], strtolower(self::blobSha($raw)))) {
+            error_log('UpdateManager: checksum mismatch for language pack ' . $code);
+            return false;
+        }
+
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            error_log('UpdateManager: invalid JSON in language pack ' . $code);
+            return false;
+        }
+        foreach ($decoded as $key => $value) {
+            if (!is_string($key) || !is_string($value)) {
+                error_log('UpdateManager: invalid translation entry in language pack ' . $code);
+                return false;
+            }
+        }
+
+        $langDir = dirname($dest);
+        if (!is_dir($langDir) && !@mkdir($langDir, 0755, true) && !is_dir($langDir)) {
+            error_log('UpdateManager: language directory is not writable: ' . $langDir);
+            return false;
+        }
+        // Write the exact downloaded bytes so the local blob SHA equals the
+        // published one and the pack is no longer offered as an update.
+        if (!$this->writeFileAtomically($dest, $raw, true)) {
+            error_log('UpdateManager: cannot write language pack ' . $code);
+            return false;
+        }
+        if (!$this->saveLanguageMeta($code, $remote['sha'])) {
+            error_log('UpdateManager: language pack installed but lang-meta.json could not be written');
+            return false;
+        }
+        if (!$this->setVersion('languages', $code, $remote['sha'])) {
+            error_log('UpdateManager: language pack installed but the update manifest could not be written');
+            return false;
+        }
+        $this->recordCheck('languages', $code, $remote['sha']);
+        return true;
+    }
+
+    private function saveLanguageMeta(string $code, string $sha): bool
+    {
+        $path = dirname($this->manifestPath) . '/lang-meta.json';
+        $meta = [];
+        if (is_file($path)) {
+            $decoded = json_decode((string)@file_get_contents($path), true);
+            if (is_array($decoded)) {
+                $meta = $decoded;
+            }
+        }
+        $meta[$code] = ['sha' => $sha, 'updated' => date('c')];
+        $json = json_encode($meta, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        if (!is_string($json)) {
+            return false;
+        }
+        return $this->writeFileAtomically($path, $json . "\n", true);
     }
 
     /**

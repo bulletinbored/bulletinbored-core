@@ -70,7 +70,7 @@ function render_header($title = 'bulletinbored', $options = []) {
         <div class="container">
             <a class="navbar-brand" href="<?= url('home') ?>">
                 <?php if ($siteLogo): ?>
-                    <img src="<?= escape($siteLogo) ?>" alt="<?= escape($siteName) ?>" class="brand-logo" style="max-height:32px; width:auto;">
+                    <img src="<?= escape($siteLogo) ?>" alt="<?= escape(strip_tags($siteName)) ?>" class="brand-logo" style="max-height:32px; width:auto;">
                 <?php else: ?>
                     <span class="brand-mark">▦</span>
                 <?php endif; ?>
@@ -268,7 +268,7 @@ function render_footer() {
                 <div class="col-md-5">
                     <div class="footer-brand">
                         <?php if (!empty($GLOBALS['config']['site_logo'])): ?>
-                            <img src="<?= escape($GLOBALS['config']['site_logo']) ?>" alt="<?= escape($siteName) ?>" class="brand-logo me-2" style="max-height:28px; width:auto;">
+                            <img src="<?= escape($GLOBALS['config']['site_logo']) ?>" alt="<?= escape(strip_tags($siteName)) ?>" class="brand-logo me-2" style="max-height:28px; width:auto;">
                         <?php else: ?>
                             <span class="brand-mark">▦</span>
                         <?php endif; ?>
@@ -302,7 +302,7 @@ function render_footer() {
                 </div>
             </div>
             <div class="footer-bottom">
-                &copy; <?= date('Y') ?> <?= escape($siteName) ?> - <?= t('footer_powered') ?>
+                &copy; <?= date('Y') ?> <?= render_site_name($siteName) ?> - <?= render_footer_powered() ?>
             </div>
         </div>
     </footer>

@@ -28,8 +28,12 @@
                 <h5 class="card-title mb-0"><i class="fas fa-info-circle me-2"></i><?= t('update_status') ?></h5>
             </div>
             <div class="card-body">
+                <?php
+                $installedLanguageCount = count(array_filter($updateStatus['languages'] ?? [], fn($i) => $i['installed'] ?? false));
+                $languageUpdates = array_filter($updateStatus['languages'] ?? [], fn($i) => ($i['installed'] ?? false) && ($i['update_available'] ?? false));
+                ?>
                 <div class="row">
-                    <div class="col-md-4">
+                    <div class="col-xl-3 col-md-6">
                         <div class="card border-left-<?= ($updateStatus['core']['update_available'] ?? false) ? 'warning' : 'success' ?>">
                             <div class="card-body">
                                 <div class="text-xs font-weight-bold text-uppercase text-muted mb-1"><?= t('core') ?></div>
@@ -46,7 +50,7 @@
                         </div>
                     </div>
 
-                    <div class="col-md-4">
+                    <div class="col-xl-3 col-md-6">
                         <div class="card border-left-info">
                             <div class="card-body">
                                 <div class="text-xs font-weight-bold text-uppercase text-muted mb-1"><?= t('plugins') ?></div>
@@ -62,7 +66,7 @@
                         </div>
                     </div>
 
-                    <div class="col-md-4">
+                    <div class="col-xl-3 col-md-6">
                         <div class="card border-left-primary">
                             <div class="card-body">
                                 <div class="text-xs font-weight-bold text-uppercase text-muted mb-1"><?= t('themes') ?></div>
@@ -77,9 +81,24 @@
                             </div>
                         </div>
                     </div>
+
+                    <div class="col-xl-3 col-md-6">
+                        <div class="card border-left-<?= $languageUpdates ? 'warning' : 'success' ?>">
+                            <div class="card-body">
+                                <div class="text-xs font-weight-bold text-uppercase text-muted mb-1"><?= t('languages') ?></div>
+                                <div class="h5 mb-0"><?= $installedLanguageCount ?></div>
+                                <small class="text-muted"><?= t('installed') ?></small>
+                                <?php if ($languageUpdates): ?>
+                                    <br><span class="badge bg-warning"><?= t('updates_count', ['n' => count($languageUpdates)]) ?></span>
+                                <?php else: ?>
+                                    <br><span class="badge bg-success"><?= t('all_up_to_date') ?></span>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+                    </div>
                 </div>
 
-                <?php if (!empty($pluginUpdates) || !empty($themeUpdates) || ($updateStatus['core']['update_available'] ?? false)): ?>
+                <?php if (!empty($pluginUpdates) || !empty($themeUpdates) || !empty($languageUpdates) || ($updateStatus['core']['update_available'] ?? false)): ?>
                     <div class="mt-4">
                         <div class="d-flex justify-content-between align-items-center mb-2">
                             <h6 class="mb-0"><?= t('available_updates') ?></h6>
@@ -140,6 +159,23 @@
                                                     <input type="hidden" name="type" value="themes">
                                                     <input type="hidden" name="name" value="<?= escape($name) ?>">
                                                     <input type="hidden" name="ext_tag" value="<?= escape($info['remote']) ?>">
+                                                    <button type="submit" name="apply_update" value="1" class="btn btn-sm btn-success"><?= t('apply') ?></button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                    <?php foreach ($languageUpdates as $code => $info): ?>
+                                        <tr>
+                                            <td><?= escape($code) ?></td>
+                                            <td><span class="badge bg-secondary"><?= t('language') ?></span></td>
+                                            <td><code><?= escape(substr((string)($info['local_sha'] ?? ''), 0, 8)) ?></code></td>
+                                            <td><code><?= escape(substr((string)($info['remote'] ?? ''), 0, 8)) ?></code></td>
+                                            <td>
+                                                <form method="POST" class="d-inline">
+                                                    <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
+                                                    <input type="hidden" name="type" value="languages">
+                                                    <input type="hidden" name="name" value="<?= escape($code) ?>">
+                                                    <input type="hidden" name="lang_sha" value="<?= escape($info['remote']) ?>">
                                                     <button type="submit" name="apply_update" value="1" class="btn btn-sm btn-success"><?= t('apply') ?></button>
                                                 </form>
                                             </td>

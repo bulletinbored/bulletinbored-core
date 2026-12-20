@@ -5,6 +5,27 @@
  */
 function admin_apply_update_target(\UpdateManager $updateManager, array &$config, $pluginManager, $themeManager, string $type, string $name, string $tag): string
 {
+    if ($type === 'languages') {
+        $code = strtolower((string)preg_replace('/[^a-z_]/', '', strtolower($name)));
+        if ($code === '') {
+            return 'failed';
+        }
+        $status = $updateManager->checkLanguages();
+        $language = $status[$code] ?? null;
+        if (!$language || empty($language['installed'])) {
+            return 'failed';
+        }
+        if (empty($language['update_available'])) {
+            return 'skipped';
+        }
+        if ($updateManager->applyLanguageUpdate($code, $tag !== '' ? $tag : null)) {
+            log_security_event('language_update', ['code' => $code, 'sha' => $tag]);
+            return 'applied';
+        }
+        log_security_event('language_update_failed', ['code' => $code, 'sha' => $tag]);
+        return 'failed';
+    }
+
     if ($type === 'core') {
         if (version_compare($tag, $config['version'] ?? '1.0.0', '<=')) {
             return 'skipped';
@@ -101,16 +122,28 @@ function handle_admin_updates(string $method): \Bulletin\Response|bool
                 $tag = ltrim($_POST['core_tag'], 'v');
             } elseif (($type === 'plugins' || $type === 'themes') && !empty($_POST['ext_tag'])) {
                 $tag = ltrim($_POST['ext_tag'], 'v');
+            } elseif ($type === 'languages' && !empty($_POST['lang_sha'])) {
+                $tag = trim((string)$_POST['lang_sha']);
             }
 
             if ($tag !== '') {
                 $status = admin_apply_update_target($updateManager, $config, $pluginManager, $themeManager, $type, $name, $tag);
                 if ($status === 'applied') {
-                    $updateSuccess = ($type === 'core' ? 'Core' : 'Extension') . ' updated to v' . escape($tag);
+                    if ($type === 'languages') {
+                        $updateSuccess = 'Language updated: ' . escape($name);
+                    } else {
+                        $updateSuccess = ($type === 'core' ? 'Core' : 'Extension') . ' updated to v' . escape($tag);
+                    }
                 } elseif ($status === 'skipped') {
                     $updateError = 'No newer version available';
                 } else {
-                    $updateError = $type === 'core' ? 'Failed to update core' : 'Failed to update extension';
+                    if ($type === 'core') {
+                        $updateError = 'Failed to update core';
+                    } elseif ($type === 'languages') {
+                        $updateError = 'Failed to update language';
+                    } else {
+                        $updateError = 'Failed to update extension';
+                    }
                 }
             } elseif (!empty($_FILES['update_package']['tmp_name'])) {
                 $tmpPath = $_FILES['update_package']['tmp_name'];
@@ -153,6 +186,26 @@ function handle_admin_updates(string $method): \Bulletin\Response|bool
                     } elseif ($result === 'failed') {
                         $failed++;
                     }
+                }
+            }
+
+            foreach ($status['languages'] ?? [] as $code => $info) {
+                if (!($info['installed'] ?? false) || !($info['update_available'] ?? false)) {
+                    continue;
+                }
+                $result = admin_apply_update_target(
+                    $updateManager,
+                    $config,
+                    $pluginManager,
+                    $themeManager,
+                    'languages',
+                    (string)$code,
+                    (string)($info['remote'] ?? '')
+                );
+                if ($result === 'applied') {
+                    $applied++;
+                } elseif ($result === 'failed') {
+                    $failed++;
                 }
             }
 

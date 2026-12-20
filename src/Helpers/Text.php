@@ -29,6 +29,16 @@ function render_site_name(string $name): string {
     return $name;
 }
 
+function render_footer_powered(): string {
+    $html = (string)t('footer_powered');
+    $canonical = preg_replace(
+        '#https?://(?:www\.)?bulletinbored\.net(?=/|["\'\s<>?]|$)#i',
+        'https://bulletinbored.net',
+        $html
+    );
+    return is_string($canonical) ? $canonical : $html;
+}
+
 function marked_parse($text) {
     require_once __DIR__ . '/../markdown.php';
     return bb_render_content($text);

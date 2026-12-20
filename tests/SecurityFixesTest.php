@@ -323,10 +323,11 @@ function test_token_hash_lookup(): Test
 function test_no_eval_in_langs(): Test
 {
     $t = new Test('No eval() in language installer');
-    $code = file_get_contents(__DIR__ . '/../src/actions/admin/langs.php');
-    $t->assert('No eval() found', !str_contains($code, 'eval('));
-    $t->assert('No PHP language file support', !str_contains($code, '?> . $content'));
-    $t->assert('Only JSON accepted', str_contains($code, "str_ends_with(\$tryUrl, '.json')"));
+    $actionCode = file_get_contents(__DIR__ . '/../src/actions/admin/langs.php');
+    $managerCode = file_get_contents(__DIR__ . '/../lib/UpdateManager.php');
+    $t->assert('No eval() found', !str_contains($actionCode, 'eval(') && !str_contains($managerCode, 'eval('));
+    $t->assert('No PHP language file support', !str_contains($actionCode, '?> . $content'));
+    $t->assert('Only JSON accepted', str_contains($managerCode, "str_ends_with(strtolower(\$path), '.json')"));
     return $t;
 }
 

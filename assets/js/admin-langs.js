@@ -8,7 +8,9 @@
 
         var errorBox = document.getElementById('github-langs-error');
 
-        var codes = Object.keys(REMOTE_LANGS);
+        var codes = Object.keys(LANGUAGE_STATUS).filter(function(code) {
+            return LANGUAGE_STATUS[code] && LANGUAGE_STATUS[code].remote;
+        });
         
         // Hide loading spinner
         if (loading) loading.classList.add('d-none');
@@ -25,11 +27,9 @@
         var tbody = table.querySelector('tbody');
 
         codes.forEach(function(code) {
-            var info = REMOTE_LANGS[code];
-            var isInstalled = INSTALLED.indexOf(code) !== -1;
-            var localSha = LOCAL_SHA[code] || (LOCAL_META[code] && LOCAL_META[code].sha ? LOCAL_META[code].sha : null);
-            var changed = localSha === null || localSha !== info.sha;
-            var fullUrl = MIRROR_BASE.replace(/\/+$/, '') + '/' + String(info.url).replace(/^\/+/, '');
+            var status = LANGUAGE_STATUS[code] || {};
+            var isInstalled = !!status.installed;
+            var updateAvailable = !!status.update_available;
 
             var actionCell;
             var btnClass = 'btn btn-sm w-100';
@@ -38,23 +38,16 @@
                     + '<input type="hidden" name="csrf_token" value="' + CSRF_TOKEN + '">'
                     + '<input type="hidden" name="install_github_lang" value="1">'
                     + '<input type="hidden" name="lang_code" value="' + esc(code) + '">'
-                    + '<input type="hidden" name="download_url" value="' + esc(fullUrl) + '">'
                     + '<button type="submit" class="' + btnClass + ' btn-primary">' + esc(INSTALL_TEXT) + '</button></form>';
-            } else if (changed) {
-                actionCell = '<span class="badge bg-warning text-dark me-1">' + esc(INSTALLED_TEXT) + '</span>'
-                    + '<form method="POST" class="d-inline w-100">'
-                    + '<input type="hidden" name="csrf_token" value="' + CSRF_TOKEN + '">'
-                    + '<input type="hidden" name="update_github_lang" value="1">'
-                    + '<input type="hidden" name="lang_code" value="' + esc(code) + '">'
-                    + '<input type="hidden" name="download_url" value="' + esc(fullUrl) + '">'
-                    + '<input type="hidden" name="remote_sha" value="' + esc(info.sha) + '">'
-                    + '<button type="submit" class="' + btnClass + ' btn-warning">' + esc(UPDATE_TEXT) + '</button></form>';
+            } else if (updateAvailable) {
+                actionCell = '<span class="badge bg-warning text-dark me-1">' + esc(UPDATE_AVAILABLE_TEXT) + '</span>'
+                    + '<a class="' + btnClass + ' btn-warning" href="' + esc(UPDATE_MANAGER_URL) + '">' + esc(UPDATE_MANAGER_TEXT) + '</a>';
             } else {
                 actionCell = '<button type="button" class="' + btnClass + ' btn-success" disabled>' + esc(INSTALLED_TEXT) + '</button>';
             }
 
             var tr = document.createElement('tr');
-            tr.innerHTML = '<td>' + esc(code) + '</td><td>' + esc(info.file) + '</td><td>' + actionCell + '</td>';
+            tr.innerHTML = '<td>' + esc(code) + '</td><td>' + esc(status.file || (code + '.json')) + '</td><td>' + actionCell + '</td>';
             tbody.appendChild(tr);
         });
         list.appendChild(table);

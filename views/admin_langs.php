@@ -133,15 +133,13 @@
     <?php endif; ?>
 </div>
 <script nonce="<?= htmlspecialchars(csp_nonce(), ENT_QUOTES, 'UTF-8') ?>">
-var REMOTE_LANGS = <?= json_encode($remoteLangs ?? new stdClass()) ?>;
-var INSTALLED = <?= json_encode(array_values($langOptions)) ?>;
-var LOCAL_META = <?= json_encode($langMeta ?? new stdClass()) ?>;
-var LOCAL_SHA = <?= json_encode($langLocalSha ?? new stdClass()) ?>;
-var MIRROR_BASE = '<?= escape($langMirrorBase) ?>';
+var LANGUAGE_STATUS = <?= json_encode($languageStatus ?? new stdClass()) ?>;
+var UPDATE_MANAGER_URL = <?= json_encode(url('admin_updates')) ?>;
 var CSRF_TOKEN = '<?= generate_csrf_token() ?>';
 var NO_LANGUAGES_TEXT = <?= json_encode(t('no_languages_found')) ?>;
 var INSTALLED_TEXT = <?= json_encode(t('installed')) ?>;
-var UPDATE_TEXT = <?= json_encode(t('update')) ?>;
+var UPDATE_AVAILABLE_TEXT = <?= json_encode(t('update_available')) ?>;
+var UPDATE_MANAGER_TEXT = <?= json_encode(t('update_manager')) ?>;
 var INSTALL_TEXT = <?= json_encode(t('install')) ?>;
 var CODE_TEXT = <?= json_encode(t('code')) ?>;
 var FILE_TEXT = <?= json_encode(t('file')) ?>;

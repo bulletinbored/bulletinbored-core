@@ -221,8 +221,37 @@ function test_thread_sort_options(): Test
     return $t;
 }
 
+function test_render_footer_powered_canonical_url(): Test
+{
+    $t = new Test('Text - render_footer_powered() canonical URL');
+    $app = App::getInstance();
+    $previous = $app->i18n;
+    try {
+        $app->i18n = ['core' => [
+            'footer_powered' => 'Powered by <a href="https://www.bulletinbored.net" target="_blank" rel="noopener">bulletinbored</a>',
+        ]];
+        $html = render_footer_powered();
+        $t->assert('Legacy www link rewritten to canonical host', str_contains($html, 'href="https://bulletinbored.net"'));
+        $t->assert('No www bulletinbored link remains', !str_contains($html, 'www.bulletinbored.net'));
+
+        $app->i18n = ['core' => [
+            'footer_powered' => 'Powered by <a href="https://bulletinbored.net">bulletinbored</a>',
+        ]];
+        $t->assertEquals('Canonical link left unchanged', $app->i18n['core']['footer_powered'], render_footer_powered());
+
+        $app->i18n = ['core' => [
+            'footer_powered' => 'Powered by <a href="https://docs.bulletinbored.net/">docs</a>',
+        ]];
+        $t->assertEquals('Other bulletinbored subdomains are not rewritten', $app->i18n['core']['footer_powered'], render_footer_powered());
+    } finally {
+        $app->i18n = $previous;
+    }
+    return $t;
+}
+
 register_tests(
     'test_escape_escapes_html',
+    'test_render_footer_powered_canonical_url',
     'test_validate_input_trims',
     'test_clean_text_raw',
     'test_time_ago',
