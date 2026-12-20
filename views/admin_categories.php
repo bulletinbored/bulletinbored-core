@@ -2,6 +2,15 @@
 global $pdo;
 $categories = $pdo->query("SELECT * FROM categories ORDER BY position")->fetchAll();
 $allRoles = $pdo->query("SELECT name FROM roles ORDER BY name")->fetchAll(PDO::FETCH_COLUMN);
+$moderators = [];
+try {
+    $moderators = $pdo->query("SELECT id, username FROM users WHERE role = 'moderator' ORDER BY username")->fetchAll(PDO::FETCH_ASSOC);
+} catch (Throwable $e) {}
+$moderatorNames = [];
+foreach ($moderators as $moderator) {
+    $moderatorNames[(int)$moderator['id']] = (string)$moderator['username'];
+}
+$categoryModerators = function_exists('bb_category_moderator_map') ? bb_category_moderator_map($pdo) : [];
 $csrf = generate_csrf_token();
 ?>
 <?php include __DIR__.'/admin_header.php'; render_admin_header(t('categories')); ?>
@@ -32,6 +41,7 @@ $csrf = generate_csrf_token();
                               <th><?= t('description') ?></th>
                               <th><?= t('position') ?></th>
                               <th><?= t('allowed_roles') ?></th>
+                              <th><?= t('moderators') ?></th>
                               <th class="text-end"><?= t('actions') ?></th>
                           </tr>
                     </thead>
@@ -59,6 +69,19 @@ $csrf = generate_csrf_token();
                                     }
                                 }
                             ?></td>
+                            <td><?php
+                                $assignedNames = [];
+                                foreach ($categoryModerators[(int)$cat['id']] ?? [] as $modUid) {
+                                    if (isset($moderatorNames[$modUid])) {
+                                        $assignedNames[] = $moderatorNames[$modUid];
+                                    }
+                                }
+                                if ($assignedNames) {
+                                    echo escape(implode(', ', $assignedNames));
+                                } else {
+                                    echo '<span class="text-muted">' . escape(t('category_moderators_none')) . '</span>';
+                                }
+                            ?></td>
                             <td class="text-end">
                                 <button class="btn btn-sm btn-warning"
                                     data-toggle-target="edit-form-<?= $cat['id'] ?>">
@@ -71,7 +94,7 @@ $csrf = generate_csrf_token();
                             </td>
                         </tr>
                         <tr id="edit-form-<?= $cat['id'] ?>" class="d-none">
-                            <td colspan="6">
+                            <td colspan="7">
                                 <form method="POST" action="<?= url('admin_categories', ['id' => $cat['id']]) ?>" class="row g-2 p-3 bg-light rounded">
                                     <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
                                     <div class="col-md-3">
@@ -93,12 +116,23 @@ $csrf = generate_csrf_token();
                          <option value="moderator" <?= ($cat['allowed_roles'] ?? '') === 'moderator' ? 'selected' : '' ?>><?= t('allowed_roles_moderator') ?></option>
                      </select>
                  </div>
-                                    <div class="col-md-3 d-flex align-items-end">
-                                        <div class="w-100">
-                                            <button type="submit" class="btn btn-sm btn-primary"><i class="fas fa-save me-1"></i><?= t('save') ?></button>
-                                            <button type="button" class="btn btn-sm btn-secondary" data-close-target="edit-form-<?= $cat['id'] ?>"><?= t('cancel') ?></button>
-                                        </div>
-                                    </div>
+                 <div class="col-md-3 d-flex align-items-end">
+                     <div class="w-100">
+                         <button type="submit" class="btn btn-sm btn-primary"><i class="fas fa-save me-1"></i><?= t('save') ?></button>
+                         <button type="button" class="btn btn-sm btn-secondary" data-close-target="edit-form-<?= $cat['id'] ?>"><?= t('cancel') ?></button>
+                     </div>
+                 </div>
+                 <div class="col-12">
+                     <label class="form-label small fw-bold"><?= t('category_moderators') ?></label>
+                     <select name="moderator_ids[]" class="form-select form-select-sm" multiple size="<?= max(2, min(6, count($moderators))) ?>">
+                         <?php foreach ($moderators as $moderator): ?>
+                             <option value="<?= (int)$moderator['id'] ?>" <?= in_array((int)$moderator['id'], $categoryModerators[(int)$cat['id']] ?? [], true) ? 'selected' : '' ?>>
+                                 <?= escape($moderator['username']) ?>
+                             </option>
+                         <?php endforeach; ?>
+                     </select>
+                     <div class="form-text"><?= t('category_moderators_hint') ?></div>
+                 </div>
                                 </form>
                             </td>
                         </tr>
@@ -137,6 +171,15 @@ $csrf = generate_csrf_token();
                  </div>
                  <div class="col-md-3">
                      <button type="submit" class="btn btn-primary"><i class="fas fa-plus me-1"></i><?= t('add_category') ?></button>
+                 </div>
+                 <div class="col-12">
+                     <label class="form-label"><?= t('category_moderators') ?></label>
+                     <select name="moderator_ids[]" class="form-select" multiple size="<?= max(2, min(6, count($moderators))) ?>">
+                         <?php foreach ($moderators as $moderator): ?>
+                             <option value="<?= (int)$moderator['id'] ?>"><?= escape($moderator['username']) ?></option>
+                         <?php endforeach; ?>
+                     </select>
+                     <div class="form-text"><?= t('category_moderators_hint') ?></div>
                  </div>
              </form>
          </div>

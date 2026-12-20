@@ -231,7 +231,28 @@ function bb_duplicate_thread(PDO $pdo, array $sourceThread, int $targetCategoryI
 
 function handle_admin_moderation_get(): \Bulletin\Response|bool
 {
+    $pdo = App::getInstance()->pdo;
     bb_moderation_require('threads.approve');
+
+    $openReports = [];
+    try {
+        bb_reports_ensure_tables($pdo);
+        $openReports = $pdo->query("
+            SELECT r.*, ru.username AS reporter, t.title AS thread_title, t.content AS thread_content,
+                   t.status AS thread_status, p.content AS post_content, p.status AS post_status,
+                   c.name AS category_name
+            FROM reports r
+            LEFT JOIN users ru ON ru.id = r.reporter_id
+            LEFT JOIN threads t ON t.id = r.thread_id
+            LEFT JOIN posts p ON r.target_type = 'post' AND p.id = r.target_id
+            LEFT JOIN categories c ON c.id = t.category_id
+            WHERE r.status = 'open'
+            ORDER BY r.created_at DESC, r.id DESC
+        ")->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        $openReports = [];
+    }
+
     include __DIR__ . '/../../../views/admin_moderation.php';
     return true;
 }

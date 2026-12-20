@@ -248,6 +248,179 @@ function bb_smtp_send(array $config, string $to, string $subject, string $htmlBo
     return true;
 }
 
+/**
+ * Accept only simple CSS colour values from a theme stylesheet so arbitrary
+ * CSS cannot be injected into the e-mail markup.
+ */
+function bb_email_safe_color(?string $value, string $fallback): string
+{
+    $value = trim((string)$value);
+    if ($value === '') {
+        return $fallback;
+    }
+    if (preg_match('/^#[0-9a-fA-F]{3,8}$/', $value)) {
+        return $value;
+    }
+    if (preg_match('/^(?:rgb|rgba|hsl|hsla)\(\s*[0-9.%,\s\/]+\)$/i', $value)) {
+        return $value;
+    }
+    if (preg_match('/^[a-zA-Z]{3,20}$/', $value)) {
+        return $value;
+    }
+    return $fallback;
+}
+
+/**
+ * Read the palette of the active frontend theme (CSS custom properties). Falls
+ * back to the default freshbored palette when no theme stylesheet is available.
+ *
+ * @return array<string, string>
+ */
+function bb_email_theme_palette(): array
+{
+    $palette = [
+        'brand' => '#550296',
+        'brand_dark' => '#3d046f',
+        'brand_bright' => '#7a04d4',
+        'brand_soft' => '#f4eafb',
+        'bg' => '#f4f5fa',
+        'surface' => '#ffffff',
+        'text' => '#1c1e2e',
+        'muted' => '#646881',
+        'border' => '#e5e7f0',
+    ];
+
+    $css = '';
+    $app = App::getInstance();
+    $themeManager = $app->themeManager ?? null;
+    if (is_object($themeManager) && method_exists($themeManager, 'getCssPath')) {
+        try {
+            $path = $themeManager->getCssPath();
+            if (is_string($path) && $path !== '' && is_file($path)) {
+                $css = (string)@file_get_contents($path);
+            }
+        } catch (\Throwable $e) {
+        }
+    }
+    if ($css === '') {
+        $themeName = '';
+        $manifestFile = (string)($app->config['theme_manifest'] ?? '');
+        if ($manifestFile !== '' && is_file($manifestFile)) {
+            $manifest = json_decode((string)@file_get_contents($manifestFile), true);
+            if (is_array($manifest) && !empty($manifest['active'])) {
+                $themeName = (string)$manifest['active'];
+            }
+        }
+        if ($themeName === '') {
+            $themeName = (string)($app->config['theme'] ?? 'freshbored');
+        }
+        $themeName = basename($themeName);
+        if ($themeName === '') {
+            $themeName = 'freshbored';
+        }
+        $path = dirname(__DIR__, 2) . '/themes/' . $themeName . '/style.css';
+        if (is_file($path)) {
+            $css = (string)@file_get_contents($path);
+        }
+    }
+    if ($css === '') {
+        return $palette;
+    }
+
+    $vars = [];
+    // Prefer the light :root palette; themes such as freshbored also override
+    // these tokens inside html.social-mode, which must not leak into e-mails.
+    if (preg_match_all('/([^{}]+)\{([^{}]*)\}/s', $css, $blocks, PREG_SET_ORDER)) {
+        foreach ($blocks as $block) {
+            $selector = trim($block[1]);
+            if (!preg_match('/(?:^|,)\s*(?:html)?:root\b/i', $selector)) {
+                continue;
+            }
+            if (preg_match_all('/--([A-Za-z0-9_-]+)\s*:\s*([^;{}]+)\s*;/', $block[2], $matches, PREG_SET_ORDER)) {
+                foreach ($matches as $match) {
+                    $name = strtolower($match[1]);
+                    $value = trim($match[2]);
+                    if ($value !== '' && stripos($value, 'var(') === false) {
+                        $vars[$name] = $value;
+                    }
+                }
+            }
+        }
+    }
+    if ($vars === [] && preg_match_all('/--([A-Za-z0-9_-]+)\s*:\s*([^;{}]+)\s*;/', $css, $matches, PREG_SET_ORDER)) {
+        foreach ($matches as $match) {
+            $name = strtolower($match[1]);
+            $value = trim($match[2]);
+            if (!isset($vars[$name]) && $value !== '' && stripos($value, 'var(') === false) {
+                $vars[$name] = $value;
+            }
+        }
+    }
+
+    $pick = function (array $names, string $fallback) use ($vars): string {
+        foreach ($names as $name) {
+            if (isset($vars[$name])) {
+                $safe = bb_email_safe_color($vars[$name], '');
+                if ($safe !== '') {
+                    return $safe;
+                }
+            }
+        }
+        return $fallback;
+    };
+
+    $palette['brand'] = $pick(['fb-brand', 'brand', 'primary', 'primary-color', 'accent', 'theme-primary'], $palette['brand']);
+    $palette['brand_dark'] = $pick(['fb-brand-dark', 'brand-dark', 'primary-dark', 'primary-dark-color'], $palette['brand_dark']);
+    $palette['brand_bright'] = $pick(['fb-brand-bright', 'brand-bright', 'primary-bright'], $palette['brand_bright']);
+    $palette['brand_soft'] = $pick(['fb-brand-soft', 'brand-soft', 'primary-soft'], $palette['brand_soft']);
+    $palette['bg'] = $pick(['fb-bg', 'bg', 'background', 'body-bg'], $palette['bg']);
+    $palette['surface'] = $pick(['fb-surface', 'surface', 'card-bg'], $palette['surface']);
+    $palette['text'] = $pick(['fb-text', 'text', 'foreground'], $palette['text']);
+    $palette['muted'] = $pick(['fb-muted', 'muted', 'text-muted'], $palette['muted']);
+    $palette['border'] = $pick(['fb-border', 'border', 'border-color'], $palette['border']);
+
+    return $palette;
+}
+
+/**
+ * Turn a site asset path (e.g. /uploads/logo.png) into an absolute URL usable
+ * by e-mail clients. Absolute URLs are returned unchanged.
+ */
+function bb_email_absolute_asset_url(string $url): string
+{
+    $url = trim($url);
+    if ($url === '') {
+        return '';
+    }
+    if (preg_match('#^https?://#i', $url)) {
+        return $url;
+    }
+
+    $canonical = function_exists('bb_app_url') ? bb_app_url() : null;
+    if ($canonical === null) {
+        $config = App::getInstance()->config;
+        $candidate = trim((string)($config['app_url'] ?? $config['base_url'] ?? ''));
+        if ($candidate !== '' && preg_match('#^https?://#i', $candidate)) {
+            $canonical = rtrim($candidate, '/');
+        }
+    }
+    if ($canonical === null) {
+        $scheme = (function_exists('request_is_https') && request_is_https()) ? 'https' : 'http';
+        $host = $_SERVER['HTTP_HOST'] ?? ($_SERVER['SERVER_NAME'] ?? 'localhost');
+        $host = preg_replace('/[\x00-\x1F\x7F\r\n\/]/', '', (string)$host);
+        $basePath = function_exists('base_url') ? base_url() : '';
+        $canonical = $scheme . '://' . $host . $basePath;
+    }
+    if (str_starts_with($url, '//')) {
+        $scheme = parse_url($canonical, PHP_URL_SCHEME) ?: 'https';
+        return $scheme . ':' . $url;
+    }
+    if ($url[0] !== '/') {
+        $url = '/' . $url;
+    }
+    return rtrim($canonical, '/') . $url;
+}
+
 function send_email($to, $subject, $body) {
     if ($to === '' || preg_match('/[\r\n]/', $to)) {
         error_log("send_email: invalid recipient address");
@@ -282,22 +455,51 @@ function send_email($to, $subject, $body) {
     $headers .= "From: {$mailFromName} <{$mailFrom}>\r\n";
     $headers .= "X-Mailer: bulletinbored/1.0\r\n";
 
+    $palette = bb_email_theme_palette();
+    $brand = $palette['brand'];
+    $brandDark = $palette['brand_dark'];
+    $brandBright = $palette['brand_bright'];
+    $brandSoft = $palette['brand_soft'];
+    $pageBg = $palette['bg'];
+    $surface = $palette['surface'];
+    $text = $palette['text'];
+    $muted = $palette['muted'];
+    $border = $palette['border'];
+
+    $siteName = render_site_name($config['site_name'] ?? 'bulletinbored');
+    $siteNamePlain = strip_tags((string)$siteName);
+
     $siteLogoHtml = '';
     if (!empty($config['site_logo'])) {
-        $siteLogoHtml = '<img src="' . escape($config['site_logo']) . '" alt="" style="max-height:40px; margin-bottom:10px;"><br>';
+        $logoUrl = bb_email_absolute_asset_url((string)$config['site_logo']);
+        if ($logoUrl !== '') {
+            $siteLogoHtml = '<div style="margin-bottom:10px;"><img src="' . escape($logoUrl) . '" alt="' . escape($siteNamePlain) . '" style="max-height:48px;width:auto;vertical-align:middle;border:0;"></div>';
+        }
     }
+
+    // Give plain links generated from translation templates the theme colour
+    // inline as well, because several e-mail clients strip <style> rules.
+    $body = preg_replace(
+        '/<a\s+(?![^>]*\bstyle=)/i',
+        '<a style="color:' . $brand . ';font-weight:600;text-decoration:underline;" ',
+        (string)$body
+    );
+
     $htmlBody = '<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
-        body { font-family: Arial, sans-serif; background: #f8f9fc; padding: 20px; }
-        .container { max-width: 600px; margin: 0 auto; background: white; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
-        .header { background: linear-gradient(135deg, #550296, #3d046f); color: white; padding: 20px; text-align: center; }
-        .content { padding: 30px; }
-        .footer { background: #f8f9fc; padding: 15px; text-align: center; font-size: 12px; color: #666; }
-        .btn { display: inline-block; padding: 10px 20px; background: #550296; color: white; text-decoration: none; border-radius: 5px; }
-    </style></head><body>
-    <div class="container">
-        <div class="header">' . $siteLogoHtml . '<h2 style="margin:0;">' . render_site_name($config['site_name'] ?? 'bulletinbored') . '</h2></div>
-        <div class="content">' . $body . '</div>
-        <div class="footer">&copy; ' . date('Y') . ' ' . render_site_name($config['site_name'] ?? 'bulletinbored') . '</div>
+        body { font-family: Arial, sans-serif; background: ' . $pageBg . '; color: ' . $text . '; margin: 0; padding: 20px; }
+        .container { max-width: 600px; margin: 0 auto; background: ' . $surface . '; border: 1px solid ' . $border . '; border-radius: 10px; overflow: hidden; }
+        .header { background-color: ' . $brand . '; background: linear-gradient(135deg, ' . $brandBright . ', ' . $brandDark . '); color: #ffffff; padding: 24px 20px; text-align: center; }
+        .header h2 { margin: 0; color: #ffffff; font-size: 22px; }
+        .content { padding: 30px; color: ' . $text . '; line-height: 1.6; }
+        .content a { color: ' . $brand . '; }
+        .content blockquote { margin: 16px 0; padding: 12px 16px; background: ' . $brandSoft . '; border-left: 4px solid ' . $brand . '; color: ' . $text . '; }
+        .footer { background: ' . $pageBg . '; border-top: 1px solid ' . $border . '; padding: 15px; text-align: center; font-size: 12px; color: ' . $muted . '; }
+        .btn { display: inline-block; padding: 10px 20px; background: ' . $brand . '; color: #ffffff; text-decoration: none; border-radius: 5px; }
+    </style></head><body style="background: ' . $pageBg . '; color: ' . $text . ';">
+    <div class="container" style="background: ' . $surface . '; border-color: ' . $border . ';">
+        <div class="header" style="background-color: ' . $brand . '; background: linear-gradient(135deg, ' . $brandBright . ', ' . $brandDark . '); color: #ffffff;">' . $siteLogoHtml . '<h2 style="margin:0;color:#ffffff;">' . $siteName . '</h2></div>
+        <div class="content" style="color: ' . $text . ';">' . $body . '</div>
+        <div class="footer" style="background: ' . $pageBg . '; color: ' . $muted . '; border-top-color: ' . $border . ';">&copy; ' . date('Y') . ' ' . $siteName . '</div>
     </div></body></html>';
 
     if (($config['mail_method'] ?? 'mail') === 'smtp') {

@@ -315,6 +315,7 @@ function notification_label(array $n): string
         'mention'        => 'mentioned_notification',
         'follow'         => 'new_follower_notification',
         'role'           => 'role_updated_notification',
+        'report'         => 'report_notification_label',
         'note'           => 'note_notification',
         'note_notification' => 'note_notification',
     ];

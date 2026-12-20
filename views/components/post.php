@@ -180,6 +180,14 @@ $threadUrl = url('thread', ['id' => $thread['id'] ?? 0, 'slug' => slugify($threa
             </time>
             <div class="post-actions">
                 <a class="post-action" href="<?= $threadUrl ?>#<?= $this->e($anchor) ?>" title="<?= t('permalink') ?>"><i class="fas fa-link"></i></a>
+                <?php if ($isLogged): ?>
+                    <button type="button" class="post-action post-report-btn"
+                            data-report-type="<?= $isOp ? 'thread' : 'post' ?>"
+                            data-report-id="<?= $isOp ? (int)($thread['id'] ?? 0) : (int)($post['id'] ?? 0) ?>"
+                            title="<?= $this->e(t('report_content')) ?>" aria-label="<?= $this->e(t('report_content')) ?>">
+                        <i class="fas fa-flag"></i>
+                    </button>
+                <?php endif; ?>
                 <?php if ($canEdit): ?>
                     <div class="dropdown">
                         <button class="post-action dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="<?= t('actions') ?>">

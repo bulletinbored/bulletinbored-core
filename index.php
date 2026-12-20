@@ -88,6 +88,7 @@ $themeName = $activeTheme;
 require __DIR__ . '/src/actions/posts.php';
 require __DIR__ . '/src/actions/users.php';
 require __DIR__ . '/src/actions/content.php';
+require __DIR__ . '/src/actions/reports.php';
 require __DIR__ . '/src/actions/misc.php';
 require __DIR__ . '/src/actions/admin.php';
 
@@ -195,6 +196,9 @@ $router->middleware('auth')->group(function($router) {
     $router->post('/remove-avatar', fn() => handle_remove_avatar('POST'));
     $router->post('/preview', fn() => handle_markdown_preview());
     $router->get('/mention-users', fn() => handle_mention_users());
+    $router->post('/report', fn() => handle_report_content());
+    $router->get('/reports', fn() => handle_reports_page());
+    $router->post('/reports-action', fn() => handle_report_action_post());
 });
 
 // --- Admin routes ---
@@ -209,6 +213,7 @@ $router->middleware('admin')->group(function($router) {
     $router->get('/admin/moderation', fn() => handle_admin_moderation_get());
     $router->post('/admin/moderate', fn() => handle_moderate_post());
     $router->post('/admin/front-moderate', fn() => handle_frontend_moderate_post());
+    $router->post('/admin/reports-action', fn() => handle_report_action_post());
     $router->post('/admin/split-thread', fn() => handle_split_thread_post());
     $router->post('/admin/merge-thread', fn() => handle_merge_thread_post());
     $router->get('/admin/roles', fn() => handle_admin_roles_get());

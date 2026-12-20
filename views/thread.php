@@ -267,6 +267,14 @@ function render_post($data, $number, $threadId, $threadUrl, $opts = []) {
                         </a>
                     <?php endif; ?>
                     <a class="post-action" href="<?= $threadUrl ?>#<?= escape($anchor) ?>" title="<?= t('permalink') ?>"><i class="fas fa-link"></i></a>
+                    <?php if ($isLogged): ?>
+                        <button type="button" class="post-action post-report-btn"
+                                data-report-type="<?= $isOp ? 'thread' : 'post' ?>"
+                                data-report-id="<?= $isOp ? (int)$threadId : (int)($data['id'] ?? 0) ?>"
+                                title="<?= escape(t('report_content')) ?>" aria-label="<?= escape(t('report_content')) ?>">
+                            <i class="fas fa-flag"></i>
+                        </button>
+                    <?php endif; ?>
                     <?php if ($canEdit): ?>
                         <div class="dropdown">
                             <button class="post-action dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="<?= t('actions') ?>">
@@ -403,6 +411,43 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
             <li class="breadcrumb-item active"><?= escape($thread['title'] ?? '') ?></li>
         </ol>
     </nav>
+
+    <?php if (!empty($_SESSION['report_success'])): ?>
+        <div class="alert alert-success" role="status">
+            <i class="fas fa-check-circle me-2"></i><?= escape($_SESSION['report_success']) ?>
+        </div>
+        <?php unset($_SESSION['report_success']); ?>
+    <?php endif; ?>
+
+    <?php if ($isLogged): ?>
+        <dialog id="report-modal" class="bb-modal">
+            <div class="modal-content">
+                <form method="POST" action="<?= url('report') ?>">
+                    <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
+                    <input type="hidden" name="target_type" id="report-target-type" value="">
+                    <input type="hidden" name="target_id" id="report-target-id" value="">
+                    <h3 class="h5 mb-3"><i class="fas fa-flag me-2"></i><?= t('report_modal_title') ?></h3>
+                    <div class="mb-3">
+                        <label class="form-label" for="report-reason"><?= t('report_reason') ?></label>
+                        <select name="reason" id="report-reason" class="form-select" required>
+                            <option value="spam"><?= t('report_reason_spam') ?></option>
+                            <option value="abuse"><?= t('report_reason_abuse') ?></option>
+                            <option value="off_topic"><?= t('report_reason_off_topic') ?></option>
+                            <option value="other"><?= t('report_reason_other') ?></option>
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label" for="report-details"><?= t('report_details') ?></label>
+                        <textarea name="details" id="report-details" class="form-control" rows="3" maxlength="2000"></textarea>
+                    </div>
+                    <div class="d-flex justify-content-end gap-2">
+                        <button type="button" class="btn btn-secondary" data-modal-close="report-modal"><?= t('cancel') ?></button>
+                        <button type="submit" class="btn btn-brand"><?= t('report_submit') ?></button>
+                    </div>
+                </form>
+            </div>
+        </dialog>
+    <?php endif; ?>
 
     <?php if ($canModerate): ?>
         <dialog id="move-modal" class="bb-modal">
@@ -616,6 +661,7 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
     <?php endif; ?>
 <?php render_footer(); ?>
 <script src="<?= htmlspecialchars(base_url() . '/assets/js/thread-mod.js', ENT_QUOTES, 'UTF-8') ?>" nonce="<?= htmlspecialchars(csp_nonce(), ENT_QUOTES, 'UTF-8') ?>"></script>
+<script src="<?= htmlspecialchars(base_url() . '/assets/js/report.js', ENT_QUOTES, 'UTF-8') ?>" nonce="<?= htmlspecialchars(csp_nonce(), ENT_QUOTES, 'UTF-8') ?>"></script>
 <script nonce="<?= htmlspecialchars(csp_nonce(), ENT_QUOTES, 'UTF-8') ?>">
     // The reply editor (editbored) calls .focus() during init; focusing the
     // form at the bottom of the page drags the viewport down. We (1) strip the

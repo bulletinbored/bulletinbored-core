@@ -32,6 +32,7 @@ if (!function_exists('admin_current_section')) {
         $map = [
             ''                   => 'dashboard',
             'moderation'         => 'moderation',
+            'reports-action'     => 'moderation',
             'users'              => 'users',
             'create-user'        => 'users',
             'roles'              => 'roles',

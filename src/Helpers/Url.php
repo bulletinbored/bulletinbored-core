@@ -161,6 +161,8 @@ function bb_build_url(string $base, string $action, array $params = []): string
             return $base . '/admin/split-thread' . (!empty($query) ? '?' . http_build_query($query) : '');
         case 'merge_thread':
             return $base . '/admin/merge-thread' . (!empty($query) ? '?' . http_build_query($query) : '');
+        case 'reports_action':
+            return $base . '/admin/reports-action' . (!empty($query) ? '?' . http_build_query($query) : '');
         case 'create_category':
         case 'edit_category':
             return $base . '/admin/categories' . (!empty($query) ? '?' . http_build_query($query) : '');

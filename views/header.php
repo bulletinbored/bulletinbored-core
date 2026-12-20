@@ -108,6 +108,9 @@ function render_header($title = 'bulletinbored', $options = []) {
                             <li><hr class="dropdown-divider"></li>
                             <li><a class="dropdown-item" href="<?= url('profile', ['user' => $_SESSION['username'] ?? '']) ?>"><i class="fas fa-id-card"></i><?= t('profile') ?></a></li>
                             <li><a class="dropdown-item" href="<?= url('edit_profile') ?>"><i class="fas fa-sliders"></i><?= t('edit_profile') ?></a></li>
+                            <?php if (function_exists('bb_report_can_manage') && bb_report_can_manage()): ?>
+                                <li><a class="dropdown-item" href="<?= url('reports') ?>"><i class="fas fa-flag"></i><?= t('reports') ?></a></li>
+                            <?php endif; ?>
                             <?php if (function_exists('can_access_admin') ? can_access_admin() : (function_exists('is_admin') && is_admin())): ?>
                                 <li><hr class="dropdown-divider"></li>
                                 <li><a class="dropdown-item" href="<?= url('admin') ?>"><i class="fas fa-gauge-high"></i><?= t('admin_panel') ?></a></li>
@@ -203,6 +206,12 @@ function render_header($title = 'bulletinbored', $options = []) {
                     <i class="fas fa-sliders mobile-stack-row-icon"></i>
                     <div class="mobile-stack-row-main"><div class="mobile-stack-row-title"><?= t('edit_profile') ?></div></div>
                 </a>
+                <?php if (function_exists('bb_report_can_manage') && bb_report_can_manage()): ?>
+                <a class="mobile-stack-row" href="<?= url('reports') ?>">
+                    <i class="fas fa-flag mobile-stack-row-icon"></i>
+                    <div class="mobile-stack-row-main"><div class="mobile-stack-row-title"><?= t('reports') ?></div></div>
+                </a>
+                <?php endif; ?>
                 <?php if (function_exists('can_access_admin') ? can_access_admin() : (function_exists('is_admin') && is_admin())): ?>
                 <a class="mobile-stack-row" href="<?= url('admin') ?>">
                     <i class="fas fa-gauge-high mobile-stack-row-icon"></i>

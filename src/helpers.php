@@ -13,6 +13,7 @@ require_once __DIR__ . '/Helpers/Visibility.php';
 require_once __DIR__ . '/Helpers/Upload.php';
 require_once __DIR__ . '/Helpers/Mail.php';
 require_once __DIR__ . '/Helpers/Notifications.php';
+require_once __DIR__ . '/Helpers/Reports.php';
 require_once __DIR__ . '/Helpers/Text.php';
 require_once __DIR__ . '/Helpers/Avatar.php';
 require_once __DIR__ . '/Helpers/Data.php';

@@ -20,6 +20,7 @@ function handle_admin_categories(string $method): \Bulletin\Response|bool
             $description = validate_input($_POST['description'] ?? '');
             if ($catId > 0 && $name !== '') {
                 $pdo->prepare("UPDATE categories SET name = ?, description = ?, allowed_roles = ? WHERE id = ?")->execute([$name, $description, $allowedRoles, $catId]);
+                bb_save_category_moderators($pdo, $catId, (array)($_POST['moderator_ids'] ?? []));
                 log_admin_action('category_update', ['category_id' => $catId, 'name' => $name]);
             }
         } else {
@@ -27,6 +28,10 @@ function handle_admin_categories(string $method): \Bulletin\Response|bool
             $description = validate_input($_POST['description'] ?? '');
             if ($name !== '') {
                 $pdo->prepare("INSERT INTO categories (name, description, allowed_roles) VALUES (?, ?, ?)")->execute([$name, $description, $allowedRoles]);
+                $newCatId = (int)$pdo->lastInsertId();
+                if ($newCatId > 0) {
+                    bb_save_category_moderators($pdo, $newCatId, (array)($_POST['moderator_ids'] ?? []));
+                }
                 log_admin_action('category_create', ['name' => $name]);
             }
         }
@@ -50,6 +55,7 @@ function handle_delete_category_post(): \Bulletin\Response|bool
     $catId = (int)($_GET['id'] ?? 0);
     if ($catId > 0) {
         $pdo->prepare("DELETE FROM categories WHERE id = ?")->execute([$catId]);
+        bb_delete_category_moderators($pdo, $catId);
         log_admin_action('category_delete', ['category_id' => $catId]);
     }
     return redirect(url('admin_categories'));

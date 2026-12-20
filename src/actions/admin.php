@@ -19,7 +19,7 @@ function handle_admin_action(string $action, string $method): \Bulletin\Response
         'admin_categories', 'delete_category', 'update_category_order',
         'admin_langs', 'admin_diagnostics', 'admin_plugins', 'admin_themes',
         'admin_catalog', 'admin_updates', 'admin_upload_site_image', 'admin_get_images',
-        'moderate', 'frontend_moderate', 'split_thread', 'merge_thread',
+        'moderate', 'frontend_moderate', 'split_thread', 'merge_thread', 'reports_action',
         'delete_user', 'ban_user', 'unban_user', 'suspend_user',
     ];
     if (!in_array($action, $adminActions, true)) {
@@ -47,6 +47,8 @@ function handle_admin_action(string $action, string $method): \Bulletin\Response
             return $method === 'POST' ? handle_split_thread_post() : false;
         case 'merge_thread':
             return $method === 'POST' ? handle_merge_thread_post() : false;
+        case 'reports_action':
+            return $method === 'POST' ? handle_report_action_post() : false;
         case 'admin_roles':
             return handle_admin_roles_get();
         case 'admin_roles_action':
