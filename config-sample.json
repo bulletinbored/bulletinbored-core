@@ -42,7 +42,7 @@
     "timezone": "UTC",
     "date_format": "Y-m-d",
     "time_format": "H:i",
-    "version": "1.5.0",
+    "version": "1.5.1",
     "plugin_manifest": "data/plugins.json",
     "theme_manifest": "data/themes.json",
     "update_manifest": "data/updates.json",

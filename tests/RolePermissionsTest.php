@@ -25,6 +25,8 @@ function test_default_roles_use_canonical_permissions(): Test
     $t->assertContains('User can create threads', 'threads.create', $defaults['user']);
     $t->assertContains('User can reply', 'posts.create', $defaults['user']);
     $t->assertContains('Moderator can approve', 'threads.approve', $defaults['moderator']);
+    $t->assertContains('Moderator can create threads', 'threads.create', $defaults['moderator']);
+    $t->assertContains('Moderator can reply', 'posts.create', $defaults['moderator']);
 
     foreach ($defaults as $role => $permissions) {
         foreach ($permissions as $permission) {
@@ -85,6 +87,8 @@ function test_legacy_permissions_are_normalized(): Test
 
     $t->assertContains('Admin keeps the panel access', 'admin.access', $byName['admin']);
     $t->assertContains('Moderator can approve', 'threads.approve', $byName['moderator']);
+    $t->assertContains('Moderator can create threads', 'threads.create', $byName['moderator']);
+    $t->assertContains('Moderator can reply', 'posts.create', $byName['moderator']);
 
     $t->assertContains('Custom role mapped', 'posts.edit', $byName['editor']);
     $t->assertContains('Custom permission preserved', 'custom.thing', $byName['editor']);
@@ -120,6 +124,35 @@ function test_tailored_role_is_not_widened(): Test
     return $t;
 }
 
+function test_moderator_posting_permissions_are_restored(): Test
+{
+    $t = new Test('Roles - moderator posting permissions migration');
+
+    require_once dirname(__DIR__) . '/migrations/20261224_moderator_posting_permissions.php';
+
+    $pdo = new BbPdo('sqlite::memory:');
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->exec("CREATE TABLE roles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, permissions TEXT)");
+    $pdo->exec("INSERT INTO roles (name, permissions) VALUES ('moderator', '[\"moderation.manage\",\"threads.approve\"]')");
+    $pdo->exec("INSERT INTO roles (name, permissions) VALUES ('user', '[\"threads.create\",\"posts.create\"]')");
+
+    (new ModeratorPostingPermissions())->up($pdo);
+
+    $mod = json_decode((string)$pdo->query("SELECT permissions FROM roles WHERE name = 'moderator'")->fetchColumn(), true);
+    $t->assertContains('Moderator can create threads after migration', 'threads.create', $mod);
+    $t->assertContains('Moderator can reply after migration', 'posts.create', $mod);
+    $t->assertContains('Existing moderator permissions preserved', 'threads.approve', $mod);
+    $user = json_decode((string)$pdo->query("SELECT permissions FROM roles WHERE name = 'user'")->fetchColumn(), true);
+    $t->assertCount('Other roles untouched', 2, $user);
+
+    $before = (string)$pdo->query("SELECT permissions FROM roles WHERE name = 'moderator'")->fetchColumn();
+    (new ModeratorPostingPermissions())->up($pdo);
+    $after = (string)$pdo->query("SELECT permissions FROM roles WHERE name = 'moderator'")->fetchColumn();
+    $t->assertEquals('Second run is a no-op', $before, $after);
+
+    return $t;
+}
+
 function test_http_exceptions_are_loaded_at_runtime(): Test
 {
     $t = new Test('Errors - typed HTTP exceptions are available at runtime');
@@ -144,5 +177,6 @@ register_tests(
     'test_default_roles_use_canonical_permissions',
     'test_legacy_permissions_are_normalized',
     'test_tailored_role_is_not_widened',
+    'test_moderator_posting_permissions_are_restored',
     'test_http_exceptions_are_loaded_at_runtime'
 );

@@ -32,9 +32,9 @@ function bb_default_role_permissions(): array
         ],
         'moderator' => [
             'moderation.manage',
-            'threads.approve', 'threads.delete', 'threads.edit', 'threads.lock',
+            'threads.create', 'threads.approve', 'threads.delete', 'threads.edit', 'threads.lock',
             'threads.sticky', 'threads.move', 'threads.split', 'threads.merge', 'threads.copy',
-            'posts.delete', 'posts.edit',
+            'posts.create', 'posts.delete', 'posts.edit',
         ],
         'user' => [
             'threads.create', 'posts.create', 'posts.edit_own', 'posts.delete_own',
