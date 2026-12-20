@@ -22,6 +22,10 @@
  */
 
 $threadUrl = url('thread', ['id' => $thread['id'], 'slug' => slugify($thread['title'])]);
+$modCaps = (function_exists('is_logged_in') && is_logged_in() && function_exists('bb_moderation_caps'))
+    ? bb_moderation_caps()
+    : [];
+$canModerate = in_array(true, $modCaps, true);
 
 include __DIR__.'/header.php';
 render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
@@ -40,7 +44,7 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
 </nav>
 
 <?php if ($canModerate): ?>
-    <?= $this->renderComponent('thread_modals', ['thread' => $thread, 'posts' => $posts, 'categories' => $categories, 'postPage' => $postPage]) ?>
+    <?= $this->renderComponent('thread_modals', ['thread' => $thread, 'posts' => $posts, 'categories' => $categories, 'postPage' => $postPage, 'modCaps' => $modCaps]) ?>
 <?php endif; ?>
 
 <div class="post-stream">
@@ -54,6 +58,7 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
             'isWatching' => $isWatching,
             'isLocked' => $isLocked,
             'canModerate' => $canModerate,
+            'modCaps' => $modCaps,
             'categories' => $categories,
             'isLogged' => $isLogged,
         ]) ?>
@@ -76,6 +81,7 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
                 'isOp' => false,
                 'thread' => $thread,
                 'canModerate' => $canModerate,
+                'modCaps' => $modCaps,
                 'categories' => $categories,
                 'isLogged' => $isLogged,
             ]) ?>
@@ -96,7 +102,7 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
 <?php endif; ?>
 
 <?php if ($isLogged): ?>
-    <?php if ($isLocked && !$canModerate): ?>
+    <?php if ($isLocked && empty($modCaps['lock'])): ?>
         <div class="reply-box reply-box-locked">
             <i class="fas fa-lock"></i>
             <p class="mb-0"><?= t('thread_locked') ?></p>

@@ -10,9 +10,11 @@
  */
 
 $threadId = (int)($thread['id'] ?? 0);
+$modCaps = $modCaps ?? [];
 $allThreads = $GLOBALS['pdo']->query("SELECT id, title FROM threads WHERE id != " . (int)$threadId . " ORDER BY created_at DESC LIMIT 100")->fetchAll();
 ?>
 
+<?php if (!empty($modCaps['move'])): ?>
 <dialog id="move-modal" class="bb-modal">
     <div class="modal-content">
         <form method="POST" action="<?= url('frontend_moderate') ?>">
@@ -37,7 +39,9 @@ $allThreads = $GLOBALS['pdo']->query("SELECT id, title FROM threads WHERE id != 
         </form>
     </div>
 </dialog>
+<?php endif; ?>
 
+<?php if (!empty($modCaps['copy'])): ?>
 <dialog id="copy-modal" class="bb-modal">
     <div class="modal-content">
         <form method="POST" action="<?= url('frontend_moderate') ?>">
@@ -60,7 +64,9 @@ $allThreads = $GLOBALS['pdo']->query("SELECT id, title FROM threads WHERE id != 
         </form>
     </div>
 </dialog>
+<?php endif; ?>
 
+<?php if (!empty($modCaps['merge'])): ?>
 <dialog id="merge-modal" class="bb-modal">
     <div class="modal-content">
         <form method="POST" action="<?= url('merge_thread') ?>">
@@ -83,7 +89,9 @@ $allThreads = $GLOBALS['pdo']->query("SELECT id, title FROM threads WHERE id != 
         </form>
     </div>
 </dialog>
+<?php endif; ?>
 
+<?php if (!empty($modCaps['split'])): ?>
 <dialog id="split-modal" class="bb-modal">
     <div class="modal-content">
         <form method="POST" action="<?= url('split_thread') ?>" id="split-form">
@@ -116,3 +124,4 @@ $allThreads = $GLOBALS['pdo']->query("SELECT id, title FROM threads WHERE id != 
         </form>
     </div>
 </dialog>
+<?php endif; ?>

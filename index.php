@@ -199,6 +199,9 @@ $router->middleware('auth')->group(function($router) {
     $router->post('/report', fn() => handle_report_content());
     $router->get('/reports', fn() => handle_reports_page());
     $router->post('/reports-action', fn() => handle_report_action_post());
+    $router->post('/front-moderate', fn() => handle_frontend_moderate_post());
+    $router->post('/split-thread', fn() => handle_split_thread_post());
+    $router->post('/merge-thread', fn() => handle_merge_thread_post());
 });
 
 // --- Admin routes ---
@@ -212,10 +215,6 @@ $router->middleware('admin')->group(function($router) {
     $router->get('/admin/get-images', fn() => handle_admin_get_images());
     $router->get('/admin/moderation', fn() => handle_admin_moderation_get());
     $router->post('/admin/moderate', fn() => handle_moderate_post());
-    $router->post('/admin/front-moderate', fn() => handle_frontend_moderate_post());
-    $router->post('/admin/reports-action', fn() => handle_report_action_post());
-    $router->post('/admin/split-thread', fn() => handle_split_thread_post());
-    $router->post('/admin/merge-thread', fn() => handle_merge_thread_post());
     $router->get('/admin/roles', fn() => handle_admin_roles_get());
     $router->post('/admin/roles-action', fn() => handle_admin_roles_action_post());
     $router->get('/admin/users', fn() => handle_admin_users_get());
@@ -249,7 +248,7 @@ $router->middleware('admin')->group(function($router) {
 // --- Permission-based routes (moderators + admins) ---
 $router->middleware('auth')->group(function($router) {
     $router->middleware('can:moderation.manage')->group(function($router) {
-        $router->post('/moderate/{id:\d+}', fn($p) => handle_moderate_post());
+        $router->post('/moderate/{id:\d+}', fn($p) => handle_moderate_post($p));
     });
 });
 

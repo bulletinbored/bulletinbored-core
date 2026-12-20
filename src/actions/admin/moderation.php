@@ -17,40 +17,7 @@
 
 function bb_moderation_require(string $permission): void
 {
-    if (!is_logged_in()) {
-        throw new \Bulletin\ForbiddenException('Not authorized');
-    }
-    $authz = App::getInstance()->authz;
-    $userId = (int)($_SESSION['user_id'] ?? 0);
-    if ($userId <= 0) {
-        throw new \Bulletin\ForbiddenException('Not authorized');
-    }
-    if ($authz === null) {
-        if (($_SESSION['user_role'] ?? '') === 'admin') {
-            return;
-        }
-        throw new \Bulletin\ForbiddenException('Not authorized');
-    }
-    if ($authz->can($userId, $permission)) {
-        return;
-    }
-    // Specific permissions are authoritative for roles that define any of
-    // them: removing one (e.g. threads.merge) must not be bypassed merely
-    // because the umbrella moderation.manage gate is also present. A legacy
-    // role carrying only moderation.manage still works as a gateway.
-    $specific = [
-        'threads.approve', 'threads.delete', 'threads.edit', 'threads.lock',
-        'threads.sticky', 'threads.move', 'threads.split', 'threads.merge',
-        'threads.copy', 'posts.delete', 'posts.edit',
-    ];
-    $hasSpecific = false;
-    foreach ($specific as $perm) {
-        if ($authz->can($userId, $perm)) {
-            $hasSpecific = true;
-            break;
-        }
-    }
-    if (!$hasSpecific && $authz->can($userId, 'moderation.manage')) {
+    if (bb_moderation_can($permission)) {
         return;
     }
     throw new \Bulletin\ForbiddenException('Not authorized');

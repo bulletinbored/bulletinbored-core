@@ -295,11 +295,82 @@ function test_frontend_moderate_unauthorized(): Test
     return $t;
 }
 
+function test_moderation_permission_matrix_by_role(): Test
+{
+    $t = new Test('Moderation - role permission matrix');
+
+    $pdo = new PDO('sqlite::memory:');
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->exec("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, role TEXT, status TEXT DEFAULT 'active', session_version INTEGER DEFAULT 1)");
+    $pdo->exec("CREATE TABLE roles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, permissions TEXT)");
+
+    $roles = [
+        'admin' => [],
+        'moderator' => [
+            'moderation.manage', 'threads.create', 'threads.approve', 'threads.delete',
+            'threads.edit', 'threads.lock', 'threads.sticky', 'threads.move',
+            'threads.split', 'threads.merge', 'threads.copy', 'posts.create',
+            'posts.delete', 'posts.edit',
+        ],
+        'user' => ['threads.create', 'posts.create', 'posts.edit_own', 'posts.delete_own'],
+        'limited' => ['threads.lock'],
+        'legacy' => ['moderation.manage'],
+    ];
+    $insertRole = $pdo->prepare("INSERT INTO roles (name, permissions) VALUES (?, ?)");
+    foreach ($roles as $name => $permissions) {
+        $insertRole->execute([$name, json_encode($permissions)]);
+    }
+    $pdo->exec("INSERT INTO users (id, username, role, session_version) VALUES
+        (1, 'admin', 'admin', 1),
+        (2, 'moderator', 'moderator', 1),
+        (3, 'user', 'user', 1),
+        (4, 'limited', 'limited', 1),
+        (5, 'legacy', 'legacy', 1)");
+
+    App::getInstance()->pdo = $pdo;
+    App::getInstance()->authz = new AuthZ($pdo);
+
+    $loginAs = function (int $id, string $role): void {
+        $_SESSION = ['user_id' => $id, 'user_role' => $role, 'session_version' => 1];
+    };
+
+    $loginAs(1, 'admin');
+    $caps = bb_moderation_caps();
+    $t->assert('Admin has every moderation capability', !in_array(false, $caps, true));
+
+    $loginAs(2, 'moderator');
+    $caps = bb_moderation_caps();
+    $t->assert('Moderator can approve', $caps['approve']);
+    $t->assert('Moderator can lock', $caps['lock']);
+    $t->assert('Moderator can stick', $caps['sticky']);
+    $t->assert('Moderator can move', $caps['move']);
+    $t->assert('Moderator can copy', $caps['copy']);
+    $t->assert('Moderator can merge', $caps['merge']);
+    $t->assert('Moderator can split', $caps['split']);
+    $t->assert('Moderator can delete', $caps['delete']);
+
+    $loginAs(3, 'user');
+    $caps = bb_moderation_caps();
+    $t->assert('Regular user has no moderation capability', !in_array(true, $caps, true));
+
+    $loginAs(4, 'limited');
+    $t->assert('Limited role can lock', bb_moderation_can('threads.lock'));
+    $t->assertFalse('Limited role cannot delete', bb_moderation_can('threads.delete'));
+
+    $loginAs(5, 'legacy');
+    $t->assert('Legacy moderation.manage role remains a gateway', bb_moderation_can('threads.move'));
+
+    $_SESSION = [];
+    App::reset();
+    return $t;
+}
+
 register_tests(
     'test_moderate_post_approve',
     'test_moderate_post_delete',
     'test_moderate_post_invalid_csrf',
     'test_moderate_post_invalid_thread',
     'test_frontend_moderate_lock',
-    'test_frontend_moderate_unauthorized'
+    'test_frontend_moderate_unauthorized',
+    'test_moderation_permission_matrix_by_role'
 );

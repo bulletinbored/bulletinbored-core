@@ -143,6 +143,75 @@ function bb_require_permission(string $permission, string $message = 'Not author
 }
 
 /**
+ * Specific moderation permissions. A role that defines any of these is
+ * authoritative: removing one (for example threads.merge) must not be
+ * bypassed by also holding the umbrella moderation.manage permission. A legacy
+ * role carrying only moderation.manage still works as a gateway.
+ *
+ * @return string[]
+ */
+function bb_moderation_specific_permissions(): array
+{
+    return [
+        'threads.approve', 'threads.delete', 'threads.edit', 'threads.lock',
+        'threads.sticky', 'threads.move', 'threads.split', 'threads.merge',
+        'threads.copy', 'posts.delete', 'posts.edit',
+    ];
+}
+
+/**
+ * Whether the current user may perform a moderation action.
+ */
+function bb_moderation_can(string $permission): bool
+{
+    if (!function_exists('is_logged_in') || !is_logged_in()) {
+        return false;
+    }
+    $userId = (int)($_SESSION['user_id'] ?? 0);
+    if ($userId <= 0) {
+        return false;
+    }
+    $authz = App::getInstance()->authz;
+    if ($authz === null) {
+        return ($_SESSION['user_role'] ?? '') === 'admin';
+    }
+    if ($authz->can($userId, $permission)) {
+        return true;
+    }
+    foreach (bb_moderation_specific_permissions() as $specificPermission) {
+        if ($authz->can($userId, $specificPermission)) {
+            return false;
+        }
+    }
+    return $authz->can($userId, 'moderation.manage');
+}
+
+/**
+ * Whether the current user can perform a specific moderation action by
+ * capability key (approve, lock, sticky, move, copy, merge, split, delete).
+ *
+ * @return array<string, bool>
+ */
+function bb_moderation_caps(): array
+{
+    $map = [
+        'approve' => 'threads.approve',
+        'lock' => 'threads.lock',
+        'sticky' => 'threads.sticky',
+        'move' => 'threads.move',
+        'copy' => 'threads.copy',
+        'merge' => 'threads.merge',
+        'split' => 'threads.split',
+        'delete' => 'threads.delete',
+    ];
+    $caps = [];
+    foreach ($map as $key => $permission) {
+        $caps[$key] = bb_moderation_can($permission);
+    }
+    return $caps;
+}
+
+/**
  * True when a role has a moderation permission (specific or the umbrella one).
  */
 function bb_can_moderate_categories(int $userId): bool
@@ -151,7 +220,7 @@ function bb_can_moderate_categories(int $userId): bool
     if ($userId <= 0 || $authz === null) {
         return false;
     }
-    foreach (['moderation.manage', 'threads.approve', 'threads.lock', 'threads.delete', 'posts.delete', 'threads.split', 'threads.merge'] as $perm) {
+    foreach (array_merge(['moderation.manage'], bb_moderation_specific_permissions()) as $perm) {
         if ($authz->can($userId, $perm)) {
             return true;
         }

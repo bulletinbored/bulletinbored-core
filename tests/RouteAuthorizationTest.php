@@ -325,6 +325,30 @@ function test_router_allows_admin(): Test
     return $t;
 }
 
+
+function test_moderation_routes_are_available_to_moderators(): Test
+{
+    $t = new Test('Routes - moderation endpoints are not admin-only');
+
+    $routes = route_authorization_map();
+    $expected = ['/front-moderate', '/split-thread', '/merge-thread', '/reports-action'];
+    foreach ($expected as $path) {
+        $matches = array_values(array_filter($routes, fn($r) => $r['path'] === $path));
+        $t->assert("Route {$path} exists", $matches !== []);
+        if ($matches === []) {
+            continue;
+        }
+        $middleware = $matches[0]['middleware'];
+        $t->assert("Route {$path} requires auth", in_array('auth', $middleware, true));
+        $t->assert("Route {$path} is not admin-only", !in_array('admin', $middleware, true));
+    }
+
+    $legacy = array_values(array_filter($routes, fn($r) => str_starts_with($r['path'], '/admin/') && in_array($r['path'], ['/admin/front-moderate', '/admin/split-thread', '/admin/merge-thread', '/admin/reports-action'], true)));
+    $t->assert('Old admin moderation endpoint paths were removed', $legacy === []);
+
+    return $t;
+}
+
 register_tests(
     'test_route_map_is_discoverable',
     'test_every_admin_route_requires_admin_middleware',
@@ -332,5 +356,6 @@ register_tests(
     'test_guest_only_routes_not_duplicated_in_private_groups',
     'test_router_blocks_guest_from_private_routes',
     'test_router_blocks_non_admin_from_admin_routes',
-    'test_router_allows_admin'
+    'test_router_allows_admin',
+    'test_moderation_routes_are_available_to_moderators'
 );

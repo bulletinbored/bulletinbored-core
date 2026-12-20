@@ -18,6 +18,7 @@
 $thread = $thread ?? [];
 $isLogged = $isLogged ?? false;
 $canModerate = $canModerate ?? false;
+$modCaps = $modCaps ?? [];
 $isWatching = $isWatching ?? false;
 $categories = $categories ?? [];
 $uploads = $uploads ?? [];
@@ -26,7 +27,11 @@ $isOp = !empty($isOp);
 $anchor = $isOp ? 'post-1' : 'post-' . (int)($post['id'] ?? 0);
 $author = $post['author'] ?? '';
 $role = $post['author_role'] ?? 'user';
-$canEdit = $isLogged && (($_SESSION['user_id'] ?? 0) == ($post['user_id'] ?? -1) || (function_exists('can_access_admin') ? can_access_admin() : is_admin()));
+$isOwner = $isLogged && (int)($_SESSION['user_id'] ?? 0) === (int)($post['user_id'] ?? -1);
+$canEdit = $isLogged && (bb_user_can($isOp ? 'threads.edit' : 'posts.edit')
+    || ($isOwner && bb_user_can($isOp ? 'threads.edit_own' : 'posts.edit_own')));
+$canDelete = $isLogged && (bb_user_can($isOp ? 'threads.delete' : 'posts.delete')
+    || ($isOwner && bb_user_can($isOp ? 'threads.delete_own' : 'posts.delete_own')));
 $threadUrl = url('thread', ['id' => $thread['id'] ?? 0, 'slug' => slugify($thread['title'] ?? '')]);
 ?>
 
@@ -92,7 +97,7 @@ $threadUrl = url('thread', ['id' => $thread['id'] ?? 0, 'slug' => slugify($threa
                                 <i class="fas fa-shield-halved"></i> <?= t('moderation') ?>
                             </button>
                             <ul class="dropdown-menu">
-                                <?php if (($thread['status'] ?? '') === 'pending'): ?>
+                                <?php if (($thread['status'] ?? '') === 'pending' && !empty($modCaps['approve'])): ?>
                                     <li>
                                         <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
                                             <?= $this->csrfField() ?>
@@ -103,68 +108,86 @@ $threadUrl = url('thread', ['id' => $thread['id'] ?? 0, 'slug' => slugify($threa
                                     </li>
                                     <li><hr class="dropdown-divider"></li>
                                 <?php endif; ?>
-                                <li>
-                                    <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
-                                        <?= $this->csrfField() ?>
-                                        <input type="hidden" name="do" value="<?= $isLocked ? 'unlock' : 'lock' ?>">
-                                        <input type="hidden" name="id" value="<?= (int)($thread['id'] ?? 0) ?>">
-                                        <button type="submit" class="dropdown-item">
-                                            <i class="fas fa-<?= $isLocked ? 'unlock' : 'lock' ?>"></i> <?= $isLocked ? t('unlock_thread') : t('lock_thread') ?>
-                                        </button>
-                                    </form>
-                                </li>
-                                <li>
-                                    <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
-                                        <?= $this->csrfField() ?>
-                                        <input type="hidden" name="do" value="<?= bb_thread_is_sticky($thread) ? 'unsticky' : 'sticky' ?>">
-                                        <input type="hidden" name="id" value="<?= (int)($thread['id'] ?? 0) ?>">
-                                        <button type="submit" class="dropdown-item">
-                                            <i class="fas fa-thumbtack"></i> <?= bb_thread_is_sticky($thread) ? t('unsticky_thread') : t('sticky_thread') ?>
-                                        </button>
-                                    </form>
-                                </li>
-                                <li>
-                                    <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
-                                        <?= $this->csrfField() ?>
-                                        <input type="hidden" name="do" value="<?= ($thread['status'] ?? '') === 'hidden' ? 'approve' : 'hide' ?>">
-                                        <input type="hidden" name="id" value="<?= (int)($thread['id'] ?? 0) ?>">
-                                        <button type="submit" class="dropdown-item">
-                                            <i class="fas fa-<?= ($thread['status'] ?? '') === 'hidden' ? 'eye' : 'eye-slash' ?>"></i> <?= ($thread['status'] ?? '') === 'hidden' ? t('approve_thread') : t('hide_thread') ?>
-                                        </button>
-                                    </form>
-                                </li>
-                                <li><hr class="dropdown-divider"></li>
-                                <li>
-                                    <button type="button" class="dropdown-item" data-modal-open="move-modal">
-                                        <i class="fas fa-up-down-left-right"></i> <?= t('move_thread') ?>
-                                    </button>
-                                </li>
-                                <li>
-                                    <button type="button" class="dropdown-item" data-modal-open="copy-modal">
-                                        <i class="fas fa-copy"></i> <?= t('copy_thread') ?>
-                                    </button>
-                                </li>
-                                <li>
-                                    <button type="button" class="dropdown-item" data-modal-open="merge-modal">
-                                        <i class="fas fa-code-branch"></i> <?= t('merge_thread') ?>
-                                    </button>
-                                </li>
-                                <li>
-                                    <button type="button" class="dropdown-item" data-modal-open="split-modal">
-                                        <i class="fas fa-scissors"></i> <?= t('split_thread') ?>
-                                    </button>
-                                </li>
-                                <li><hr class="dropdown-divider"></li>
-                                <li>
-                                    <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form" data-confirm="<?= t('delete_thread_confirm') ?>">
-                                        <?= $this->csrfField() ?>
-                                        <input type="hidden" name="do" value="delete">
-                                        <input type="hidden" name="id" value="<?= (int)($thread['id'] ?? 0) ?>">
-                                        <button type="submit" class="dropdown-item text-danger">
-                                            <i class="fas fa-trash"></i> <?= t('delete') ?>
-                                        </button>
-                                    </form>
-                                </li>
+                                <?php if (!empty($modCaps['lock'])): ?>
+                                    <li>
+                                        <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
+                                            <?= $this->csrfField() ?>
+                                            <input type="hidden" name="do" value="<?= $isLocked ? 'unlock' : 'lock' ?>">
+                                            <input type="hidden" name="id" value="<?= (int)($thread['id'] ?? 0) ?>">
+                                            <button type="submit" class="dropdown-item">
+                                                <i class="fas fa-<?= $isLocked ? 'unlock' : 'lock' ?>"></i> <?= $isLocked ? t('unlock_thread') : t('lock_thread') ?>
+                                            </button>
+                                        </form>
+                                    </li>
+                                <?php endif; ?>
+                                <?php if (!empty($modCaps['sticky'])): ?>
+                                    <li>
+                                        <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
+                                            <?= $this->csrfField() ?>
+                                            <input type="hidden" name="do" value="<?= bb_thread_is_sticky($thread) ? 'unsticky' : 'sticky' ?>">
+                                            <input type="hidden" name="id" value="<?= (int)($thread['id'] ?? 0) ?>">
+                                            <button type="submit" class="dropdown-item">
+                                                <i class="fas fa-thumbtack"></i> <?= bb_thread_is_sticky($thread) ? t('unsticky_thread') : t('sticky_thread') ?>
+                                            </button>
+                                        </form>
+                                    </li>
+                                <?php endif; ?>
+                                <?php if (!empty($modCaps['approve'])): ?>
+                                    <li>
+                                        <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
+                                            <?= $this->csrfField() ?>
+                                            <input type="hidden" name="do" value="<?= ($thread['status'] ?? '') === 'hidden' ? 'approve' : 'hide' ?>">
+                                            <input type="hidden" name="id" value="<?= (int)($thread['id'] ?? 0) ?>">
+                                            <button type="submit" class="dropdown-item">
+                                                <i class="fas fa-<?= ($thread['status'] ?? '') === 'hidden' ? 'eye' : 'eye-slash' ?>"></i> <?= ($thread['status'] ?? '') === 'hidden' ? t('approve_thread') : t('hide_thread') ?>
+                                            </button>
+                                        </form>
+                                    </li>
+                                <?php endif; ?>
+                                <?php if (!empty($modCaps['move']) || !empty($modCaps['copy']) || !empty($modCaps['merge']) || !empty($modCaps['split'])): ?>
+                                    <li><hr class="dropdown-divider"></li>
+                                    <?php if (!empty($modCaps['move'])): ?>
+                                        <li>
+                                            <button type="button" class="dropdown-item" data-modal-open="move-modal">
+                                                <i class="fas fa-up-down-left-right"></i> <?= t('move_thread') ?>
+                                            </button>
+                                        </li>
+                                    <?php endif; ?>
+                                    <?php if (!empty($modCaps['copy'])): ?>
+                                        <li>
+                                            <button type="button" class="dropdown-item" data-modal-open="copy-modal">
+                                                <i class="fas fa-copy"></i> <?= t('copy_thread') ?>
+                                            </button>
+                                        </li>
+                                    <?php endif; ?>
+                                    <?php if (!empty($modCaps['merge'])): ?>
+                                        <li>
+                                            <button type="button" class="dropdown-item" data-modal-open="merge-modal">
+                                                <i class="fas fa-code-branch"></i> <?= t('merge_thread') ?>
+                                            </button>
+                                        </li>
+                                    <?php endif; ?>
+                                    <?php if (!empty($modCaps['split'])): ?>
+                                        <li>
+                                            <button type="button" class="dropdown-item" data-modal-open="split-modal">
+                                                <i class="fas fa-scissors"></i> <?= t('split_thread') ?>
+                                            </button>
+                                        </li>
+                                    <?php endif; ?>
+                                <?php endif; ?>
+                                <?php if (!empty($modCaps['delete'])): ?>
+                                    <li><hr class="dropdown-divider"></li>
+                                    <li>
+                                        <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form" data-confirm="<?= t('delete_thread_confirm') ?>">
+                                            <?= $this->csrfField() ?>
+                                            <input type="hidden" name="do" value="delete">
+                                            <input type="hidden" name="id" value="<?= (int)($thread['id'] ?? 0) ?>">
+                                            <button type="submit" class="dropdown-item text-danger">
+                                                <i class="fas fa-trash"></i> <?= t('delete') ?>
+                                            </button>
+                                        </form>
+                                    </li>
+                                <?php endif; ?>
                             </ul>
                         </div>
                     </div>
@@ -188,23 +211,27 @@ $threadUrl = url('thread', ['id' => $thread['id'] ?? 0, 'slug' => slugify($threa
                         <i class="fas fa-flag"></i>
                     </button>
                 <?php endif; ?>
-                <?php if ($canEdit): ?>
+                <?php if ($canEdit || $canDelete): ?>
                     <div class="dropdown">
                         <button class="post-action dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="<?= t('actions') ?>">
                             <i class="fas fa-ellipsis-vertical"></i>
                         </button>
                         <ul class="dropdown-menu dropdown-menu-end">
-                            <li>
-                                <a class="dropdown-item" href="<?= url($isOp ? 'edit_thread' : 'edit_post', ['id' => $isOp ? ($thread['id'] ?? 0) : ($post['id'] ?? 0)]) ?>">
-                                    <i class="fas fa-pen"></i><?= t('edit') ?>
-                                </a>
-                            </li>
-                            <li>
-                                <form method="POST" action="<?= url($isOp ? 'delete_thread' : 'delete_post', ['id' => $isOp ? ($thread['id'] ?? 0) : ($post['id'] ?? 0)]) ?>" data-confirm="<?= t('delete_confirm') ?>">
-                                    <?= $this->csrfField() ?>
-                                    <button type="submit" class="dropdown-item text-danger"><i class="fas fa-trash"></i><?= t('delete') ?></button>
-                                </form>
-                            </li>
+                            <?php if ($canEdit): ?>
+                                <li>
+                                    <a class="dropdown-item" href="<?= url($isOp ? 'edit_thread' : 'edit_post', ['id' => $isOp ? ($thread['id'] ?? 0) : ($post['id'] ?? 0)]) ?>">
+                                        <i class="fas fa-pen"></i><?= t('edit') ?>
+                                    </a>
+                                </li>
+                            <?php endif; ?>
+                            <?php if ($canDelete): ?>
+                                <li>
+                                    <form method="POST" action="<?= url($isOp ? 'delete_thread' : 'delete_post', ['id' => $isOp ? ($thread['id'] ?? 0) : ($post['id'] ?? 0)]) ?>" data-confirm="<?= t('delete_confirm') ?>">
+                                        <?= $this->csrfField() ?>
+                                        <button type="submit" class="dropdown-item text-danger"><i class="fas fa-trash"></i><?= t('delete') ?></button>
+                                    </form>
+                                </li>
+                            <?php endif; ?>
                         </ul>
                     </div>
                 <?php endif; ?>

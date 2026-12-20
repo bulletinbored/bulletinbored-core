@@ -156,13 +156,13 @@ function bb_build_url(string $base, string $action, array $params = []): string
         case 'moderate':
             return $base . '/admin/moderate' . (!empty($query) ? '?' . http_build_query($query) : '');
         case 'frontend_moderate':
-            return $base . '/admin/front-moderate' . (!empty($query) ? '?' . http_build_query($query) : '');
+            return $base . '/front-moderate' . (!empty($query) ? '?' . http_build_query($query) : '');
         case 'split_thread':
-            return $base . '/admin/split-thread' . (!empty($query) ? '?' . http_build_query($query) : '');
+            return $base . '/split-thread' . (!empty($query) ? '?' . http_build_query($query) : '');
         case 'merge_thread':
-            return $base . '/admin/merge-thread' . (!empty($query) ? '?' . http_build_query($query) : '');
+            return $base . '/merge-thread' . (!empty($query) ? '?' . http_build_query($query) : '');
         case 'reports_action':
-            return $base . '/admin/reports-action' . (!empty($query) ? '?' . http_build_query($query) : '');
+            return $base . '/reports-action' . (!empty($query) ? '?' . http_build_query($query) : '');
         case 'create_category':
         case 'edit_category':
             return $base . '/admin/categories' . (!empty($query) ? '?' . http_build_query($query) : '');

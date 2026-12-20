@@ -112,7 +112,7 @@ function handle_reply_post(): \Bulletin\Response|bool
         $parentAuthorId = (int)($parentRow['user_id'] ?? 0);
     }
 
-    if (bb_thread_is_locked($thread) && !$authz->can((int)$_SESSION['user_id'], 'threads.lock')) {
+    if (bb_thread_is_locked($thread) && !bb_moderation_can('threads.lock')) {
         $_SESSION['reply_error'] = 'Thread is locked';
         return redirect(url('thread', ['id' => $threadId]));
     }

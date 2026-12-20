@@ -7,7 +7,8 @@ $postPage    = (int)($postPage ?? 1);
 $perPage     = (int)($perPage ?? 15);
 $totalPages  = (int)($totalPages ?? 1);
 $isLogged    = function_exists('is_logged_in') && is_logged_in();
-$canModerate = $isLogged && ((function_exists('bb_can_moderate_categories') && bb_can_moderate_categories((int)($_SESSION['user_id'] ?? 0))) || in_array($_SESSION['user_role'] ?? 'user', ['admin', 'moderator'], true));
+$modCaps     = $isLogged && function_exists('bb_moderation_caps') ? bb_moderation_caps() : [];
+$canModerate = in_array(true, $modCaps, true);
 $replyError = $_SESSION['reply_error'] ?? '';
 $replyContent = $_SESSION['reply_content'] ?? '';
 unset($_SESSION['reply_error'], $_SESSION['reply_content']);
@@ -74,6 +75,7 @@ function render_post($data, $number, $threadId, $threadUrl, $opts = []) {
     $thread     = $opts['thread'] ?? [];
     $isWatching = !empty($opts['is_watching']);
     $canModerate = !empty($opts['can_moderate']);
+    $modCaps     = $opts['mod_caps'] ?? [];
     $categories  = $opts['categories'] ?? [];
     $isLogged    = !empty($opts['is_logged']);
     $anchor     = $isOp ? 'post-op' : 'post-'.(int)($data['id'] ?? 0);
@@ -81,8 +83,11 @@ function render_post($data, $number, $threadId, $threadUrl, $opts = []) {
     $role       = $data['author_role'] ?? 'user';
     $depth      = (int)($opts['depth'] ?? 0);
     $threaded   = !empty($opts['threaded']);
-    $canEdit    = function_exists('is_logged_in') && is_logged_in()
-                && (($_SESSION['user_id'] ?? 0) == ($data['user_id'] ?? -1) || (function_exists('is_admin') && is_admin()));
+    $isOwner    = $isLogged && (int)($_SESSION['user_id'] ?? 0) === (int)($data['user_id'] ?? -1);
+    $canEdit    = $isLogged && (bb_user_can($isOp ? 'threads.edit' : 'posts.edit')
+                || ($isOwner && bb_user_can($isOp ? 'threads.edit_own' : 'posts.edit_own')));
+    $canDelete  = $isLogged && (bb_user_can($isOp ? 'threads.delete' : 'posts.delete')
+                || ($isOwner && bb_user_can($isOp ? 'threads.delete_own' : 'posts.delete_own')));
     $isLocked   = bb_thread_is_locked($thread);
     $compact    = $depth > 0;
     $collapsed  = !empty($opts['collapsed']);
@@ -152,7 +157,7 @@ function render_post($data, $number, $threadId, $threadUrl, $opts = []) {
                                     <i class="fas fa-shield-halved"></i> <?= t('moderation') ?>
                                 </button>
                                 <ul class="dropdown-menu">
-                                    <?php if (($thread['status'] ?? '') === 'pending'): ?>
+                                    <?php if (($thread['status'] ?? '') === 'pending' && !empty($modCaps['approve'])): ?>
                                         <li>
                                             <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
                                                 <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
@@ -163,68 +168,86 @@ function render_post($data, $number, $threadId, $threadUrl, $opts = []) {
                                         </li>
                                         <li><hr class="dropdown-divider"></li>
                                     <?php endif; ?>
-                                    <li>
-                                        <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
-                                            <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
-                                            <input type="hidden" name="do" value="<?= $isLocked ? 'unlock' : 'lock' ?>">
-                                            <input type="hidden" name="id" value="<?= (int)$threadId ?>">
-                                            <button type="submit" class="dropdown-item">
-                                                <i class="fas fa-<?= $isLocked ? 'unlock' : 'lock' ?>"></i> <?= $isLocked ? t('unlock_thread') : t('lock_thread') ?>
-                                            </button>
-                                        </form>
-                                    </li>
-                                    <li>
-                                        <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
-                                            <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
-                                            <input type="hidden" name="do" value="<?= bb_thread_is_sticky($thread) ? 'unsticky' : 'sticky' ?>">
-                                            <input type="hidden" name="id" value="<?= (int)$threadId ?>">
-                                            <button type="submit" class="dropdown-item">
-                                                <i class="fas fa-thumbtack"></i> <?= bb_thread_is_sticky($thread) ? t('unsticky_thread') : t('sticky_thread') ?>
-                                            </button>
-                                        </form>
-                                    </li>
-                                    <li>
-                                        <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
-                                            <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
-                                            <input type="hidden" name="do" value="<?= ($thread['status'] ?? '') === 'hidden' ? 'approve' : 'hide' ?>">
-                                            <input type="hidden" name="id" value="<?= (int)$threadId ?>">
-                                            <button type="submit" class="dropdown-item">
-                                                <i class="fas fa-<?= ($thread['status'] ?? '') === 'hidden' ? 'eye' : 'eye-slash' ?>"></i> <?= ($thread['status'] ?? '') === 'hidden' ? t('approve_thread') : t('hide_thread') ?>
-                                            </button>
-                                        </form>
-                                    </li>
-                                    <li><hr class="dropdown-divider"></li>
-                                    <li>
-                                        <button type="button" class="dropdown-item" data-modal-open="move-modal">
-                                            <i class="fas fa-up-down-left-right"></i> <?= t('move_thread') ?>
-                                        </button>
-                                    </li>
-                                    <li>
-                                        <button type="button" class="dropdown-item" data-modal-open="copy-modal">
-                                            <i class="fas fa-copy"></i> <?= t('copy_thread') ?>
-                                        </button>
-                                    </li>
-                                    <li>
-                                        <button type="button" class="dropdown-item" data-modal-open="merge-modal">
-                                            <i class="fas fa-code-branch"></i> <?= t('merge_thread') ?>
-                                        </button>
-                                    </li>
-                                    <li>
-                                        <button type="button" class="dropdown-item" data-modal-open="split-modal">
-                                            <i class="fas fa-scissors"></i> <?= t('split_thread') ?>
-                                        </button>
-                                    </li>
-                                    <li><hr class="dropdown-divider"></li>
-                                    <li>
-                                        <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form" data-confirm="<?= t('delete_thread_confirm') ?>">
-                                            <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
-                                            <input type="hidden" name="do" value="delete">
-                                            <input type="hidden" name="id" value="<?= (int)$threadId ?>">
-                                            <button type="submit" class="dropdown-item text-danger">
-                                                <i class="fas fa-trash"></i> <?= t('delete') ?>
-                                            </button>
-                                        </form>
-                                    </li>
+                                    <?php if (!empty($modCaps['lock'])): ?>
+                                        <li>
+                                            <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
+                                                <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
+                                                <input type="hidden" name="do" value="<?= $isLocked ? 'unlock' : 'lock' ?>">
+                                                <input type="hidden" name="id" value="<?= (int)$threadId ?>">
+                                                <button type="submit" class="dropdown-item">
+                                                    <i class="fas fa-<?= $isLocked ? 'unlock' : 'lock' ?>"></i> <?= $isLocked ? t('unlock_thread') : t('lock_thread') ?>
+                                                </button>
+                                            </form>
+                                        </li>
+                                    <?php endif; ?>
+                                    <?php if (!empty($modCaps['sticky'])): ?>
+                                        <li>
+                                            <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
+                                                <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
+                                                <input type="hidden" name="do" value="<?= bb_thread_is_sticky($thread) ? 'unsticky' : 'sticky' ?>">
+                                                <input type="hidden" name="id" value="<?= (int)$threadId ?>">
+                                                <button type="submit" class="dropdown-item">
+                                                    <i class="fas fa-thumbtack"></i> <?= bb_thread_is_sticky($thread) ? t('unsticky_thread') : t('sticky_thread') ?>
+                                                </button>
+                                            </form>
+                                        </li>
+                                    <?php endif; ?>
+                                    <?php if (!empty($modCaps['approve'])): ?>
+                                        <li>
+                                            <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form">
+                                                <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
+                                                <input type="hidden" name="do" value="<?= ($thread['status'] ?? '') === 'hidden' ? 'approve' : 'hide' ?>">
+                                                <input type="hidden" name="id" value="<?= (int)$threadId ?>">
+                                                <button type="submit" class="dropdown-item">
+                                                    <i class="fas fa-<?= ($thread['status'] ?? '') === 'hidden' ? 'eye' : 'eye-slash' ?>"></i> <?= ($thread['status'] ?? '') === 'hidden' ? t('approve_thread') : t('hide_thread') ?>
+                                                </button>
+                                            </form>
+                                        </li>
+                                    <?php endif; ?>
+                                    <?php if (!empty($modCaps['move']) || !empty($modCaps['copy']) || !empty($modCaps['merge']) || !empty($modCaps['split'])): ?>
+                                        <li><hr class="dropdown-divider"></li>
+                                        <?php if (!empty($modCaps['move'])): ?>
+                                            <li>
+                                                <button type="button" class="dropdown-item" data-modal-open="move-modal">
+                                                    <i class="fas fa-up-down-left-right"></i> <?= t('move_thread') ?>
+                                                </button>
+                                            </li>
+                                        <?php endif; ?>
+                                        <?php if (!empty($modCaps['copy'])): ?>
+                                            <li>
+                                                <button type="button" class="dropdown-item" data-modal-open="copy-modal">
+                                                    <i class="fas fa-copy"></i> <?= t('copy_thread') ?>
+                                                </button>
+                                            </li>
+                                        <?php endif; ?>
+                                        <?php if (!empty($modCaps['merge'])): ?>
+                                            <li>
+                                                <button type="button" class="dropdown-item" data-modal-open="merge-modal">
+                                                    <i class="fas fa-code-branch"></i> <?= t('merge_thread') ?>
+                                                </button>
+                                            </li>
+                                        <?php endif; ?>
+                                        <?php if (!empty($modCaps['split'])): ?>
+                                            <li>
+                                                <button type="button" class="dropdown-item" data-modal-open="split-modal">
+                                                    <i class="fas fa-scissors"></i> <?= t('split_thread') ?>
+                                                </button>
+                                            </li>
+                                        <?php endif; ?>
+                                    <?php endif; ?>
+                                    <?php if (!empty($modCaps['delete'])): ?>
+                                        <li><hr class="dropdown-divider"></li>
+                                        <li>
+                                            <form method="POST" action="<?= url('frontend_moderate') ?>" class="dropdown-form" data-confirm="<?= t('delete_thread_confirm') ?>">
+                                                <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
+                                                <input type="hidden" name="do" value="delete">
+                                                <input type="hidden" name="id" value="<?= (int)$threadId ?>">
+                                                <button type="submit" class="dropdown-item text-danger">
+                                                    <i class="fas fa-trash"></i> <?= t('delete') ?>
+                                                </button>
+                                            </form>
+                                        </li>
+                                    <?php endif; ?>
                                 </ul>
                             </div>
                         </div>
@@ -275,23 +298,27 @@ function render_post($data, $number, $threadId, $threadUrl, $opts = []) {
                             <i class="fas fa-flag"></i>
                         </button>
                     <?php endif; ?>
-                    <?php if ($canEdit): ?>
+                    <?php if ($canEdit || $canDelete): ?>
                         <div class="dropdown">
                             <button class="post-action dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="<?= t('actions') ?>">
                                 <i class="fas fa-ellipsis-vertical"></i>
                             </button>
                             <ul class="dropdown-menu dropdown-menu-end">
-                                <li>
-                                    <a class="dropdown-item" href="<?= url(!empty($opts['is_op']) ? 'edit_thread' : 'edit_post', ['id' => !empty($opts['is_op']) ? $threadId : $data['id']]) ?>">
-                                        <i class="fas fa-pen"></i><?= t('edit') ?>
-                                    </a>
-                                </li>
-                                <li>
-                                    <form method="POST" action="<?= url(!empty($opts['is_op']) ? 'delete_thread' : 'delete_post', ['id' => !empty($opts['is_op']) ? $threadId : $data['id']]) ?>" data-confirm="<?= t('delete_confirm') ?>">
-                                        <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
-                                        <button type="submit" class="dropdown-item text-danger"><i class="fas fa-trash"></i><?= t('delete') ?></button>
-                                    </form>
-                                </li>
+                                <?php if ($canEdit): ?>
+                                    <li>
+                                        <a class="dropdown-item" href="<?= url(!empty($opts['is_op']) ? 'edit_thread' : 'edit_post', ['id' => !empty($opts['is_op']) ? $threadId : $data['id']]) ?>">
+                                            <i class="fas fa-pen"></i><?= t('edit') ?>
+                                        </a>
+                                    </li>
+                                <?php endif; ?>
+                                <?php if ($canDelete): ?>
+                                    <li>
+                                        <form method="POST" action="<?= url(!empty($opts['is_op']) ? 'delete_thread' : 'delete_post', ['id' => !empty($opts['is_op']) ? $threadId : $data['id']]) ?>" data-confirm="<?= t('delete_confirm') ?>">
+                                            <input type="hidden" name="csrf_token" value="<?= generate_csrf_token() ?>">
+                                            <button type="submit" class="dropdown-item text-danger"><i class="fas fa-trash"></i><?= t('delete') ?></button>
+                                        </form>
+                                    </li>
+                                <?php endif; ?>
                             </ul>
                         </div>
                     <?php endif; ?>
@@ -312,7 +339,7 @@ function render_post($data, $number, $threadId, $threadUrl, $opts = []) {
                 </div>
             <?php endif; ?>
 
-            <?php if ($threaded && $isLogged && (!$isLocked || $canModerate)): ?>
+            <?php if ($threaded && $isLogged && (!$isLocked || !empty($modCaps['lock']))): ?>
                 <details class="post-reply">
                     <summary class="post-reply-toggle">
                         <i class="fas fa-reply"></i> <?= t('reply_to_comment') ?>
@@ -370,6 +397,7 @@ function render_comment_tree($ids, $byId, $childrenMap, $depth, $ctx, $numbers, 
         }
         render_post($post, $numbers[$id] ?? 0, $ctx['thread_id'], $ctx['thread_url'], [
             'can_moderate' => $ctx['can_moderate'],
+            'mod_caps'     => $ctx['mod_caps'] ?? [],
             'categories'   => $ctx['categories'],
             'is_logged'    => $ctx['is_logged'],
             'thread'       => $ctx['thread'],
@@ -449,7 +477,7 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
         </dialog>
     <?php endif; ?>
 
-    <?php if ($canModerate): ?>
+        <?php if (!empty($modCaps['move'])): ?>
         <dialog id="move-modal" class="bb-modal">
             <div class="modal-content">
                 <form method="POST" action="<?= url('frontend_moderate') ?>">
@@ -474,7 +502,9 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
                 </form>
             </div>
         </dialog>
+        <?php endif; ?>
 
+        <?php if (!empty($modCaps['copy'])): ?>
         <dialog id="copy-modal" class="bb-modal">
             <div class="modal-content">
                 <form method="POST" action="<?= url('frontend_moderate') ?>">
@@ -497,7 +527,9 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
                 </form>
             </div>
         </dialog>
+        <?php endif; ?>
 
+        <?php if (!empty($modCaps['merge'])): ?>
         <dialog id="merge-modal" class="bb-modal">
             <div class="modal-content">
                 <form method="POST" action="<?= url('merge_thread') ?>">
@@ -522,7 +554,9 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
                 </form>
             </div>
         </dialog>
+        <?php endif; ?>
 
+        <?php if (!empty($modCaps['split'])): ?>
         <dialog id="split-modal" class="bb-modal">
             <div class="modal-content">
                 <form method="POST" action="<?= url('split_thread') ?>" id="split-form">
@@ -555,7 +589,7 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
                 </form>
             </div>
         </dialog>
-    <?php endif; ?>
+        <?php endif; ?>
 
     <div class="post-stream">
         <?php if ($postPage === 1): ?>
@@ -566,6 +600,7 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
                 'is_watching' => $isWatching,
                 'is_locked' => $isLocked,
                 'can_moderate' => $canModerate,
+                'mod_caps' => $modCaps,
                 'categories' => $categories,
                 'is_logged' => $isLogged,
                 'threaded' => $threaded,
@@ -588,6 +623,7 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
                 'thread_id' => $threadId,
                 'thread_url' => $threadUrl,
                 'can_moderate' => $canModerate,
+                'mod_caps' => $modCaps,
                 'categories' => $categories,
                 'is_logged' => $isLogged,
                 'thread' => $thread,
@@ -603,6 +639,7 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
             <?php foreach ($posts as $index => $post): ?>
                 <?php render_post($post, ($postPage - 1) * $perPage + $index + 2, $threadId, $threadUrl, [
                     'can_moderate' => $canModerate,
+                    'mod_caps' => $modCaps,
                     'categories' => $categories,
                     'is_logged' => $isLogged,
                 ]); ?>
@@ -623,7 +660,7 @@ render_header($thread['title'] ?? 'Thread', ['info' => $sidebarInfo]);
     <?php endif; ?>
 
     <?php if ($isLogged): ?>
-        <?php if ($isLocked && !$canModerate): ?>
+        <?php if ($isLocked && empty($modCaps['lock'])): ?>
             <div class="reply-box reply-box-locked">
                 <i class="fas fa-lock"></i>
                 <p class="mb-0"><?= t('thread_locked') ?></p>
